@@ -109,40 +109,40 @@ Rodada,Data,Time da Casa,Placar,Time Visitante
 11,22/11/26,Hull City,2-0,Brighton & Hove Albion
 11,22/11/26,Liverpool,4-0,Manchester United
 11,23/11/26,Brentford,4-0,Everton
-12,27/11/26,Nottingham Forest,vs,Chelsea
-12,28/11/26,Leeds United,vs,Coventry City
-12,28/11/26,Manchester United,vs,Brentford
-12,28/11/26,Ipswich Town,vs,Aston Villa
-12,29/11/26,Everton,vs,Liverpool
-12,29/11/26,Brighton & Hove Albion,vs,Newcastle
-12,29/11/26,Crystal Palace,vs,Hull City
-12,29/11/26,Fulham,vs,Bournemouth
-12,29/11/26,Sunderland,vs,Tottenham
-12,29/11/26,Arsenal,vs,Manchester City
-13,01/12/26,Coventry City,vs,Ipswich Town
-13,02/12/26,Chelsea,vs,Crystal Palace
-13,02/12/26,Hull City,vs,Nottingham Forest
-13,02/12/26,Liverpool,vs,Sunderland
-13,02/12/26,Manchester City,vs,Leeds United
-13,02/12/26,Aston Villa,vs,Everton
-13,02/12/26,Bournemouth,vs,Brighton & Hove Albion
-13,02/12/26,Brentford,vs,Arsenal
-13,02/12/26,Newcastle,vs,Manchester United
-13,03/12/26,Tottenham,vs,Fulham
-14,05/12/26,Chelsea,vs,Liverpool
-14,05/12/26,Aston Villa,vs,Crystal Palace
-14,05/12/26,Bournemouth,vs,Hull City
-14,05/12/26,Leeds United,vs,Ipswich Town
-14,05/12/26,Manchester United,vs,Coventry City
-14,05/12/26,Nottingham Forest,vs,Brighton & Hove Albion
-14,05/12/26,Brentford,vs,Manchester City
-14,06/12/26,Everton,vs,Fulham
-14,06/12/26,Newcastle,vs,Sunderland
-14,06/12/26,Tottenham,vs,Arsenal
-15,12/12/26,Fulham,vs,Brentford
-15,12/12/26,Ipswich Town,vs,Newcastle
-15,12/12/26,Liverpool,vs,Leeds United
-15,12/12/26,Manchester City,vs,Chelsea
+12,27/11/26,Nottingham Forest,3-2,Chelsea
+12,28/11/26,Leeds United,3-0,Coventry City
+12,28/11/26,Manchester United,0-4,Brentford
+12,28/11/26,Ipswich Town,2-2,Aston Villa
+12,29/11/26,Everton,1-1,Liverpool
+12,29/11/26,Brighton & Hove Albion,0-1,Newcastle
+12,29/11/26,Crystal Palace,2-3,Hull City
+12,29/11/26,Fulham,1-2,Bournemouth
+12,29/11/26,Sunderland,0-2,Tottenham
+12,29/11/26,Arsenal,2-2,Manchester City
+13,01/12/26,Coventry City,2-0,Ipswich Town
+13,02/12/26,Chelsea,2-1,Crystal Palace
+13,02/12/26,Hull City,1-1,Nottingham Forest
+13,02/12/26,Liverpool,2-1,Sunderland
+13,02/12/26,Manchester City,2-0,Leeds United
+13,02/12/26,Aston Villa,2-1,Everton
+13,02/12/26,Bournemouth,0-0,Brighton & Hove Albion
+13,02/12/26,Brentford,1-1,Arsenal
+13,02/12/26,Newcastle,2-1,Manchester United
+13,03/12/26,Tottenham,1-1,Fulham
+14,05/12/26,Chelsea,3-0,Liverpool
+14,05/12/26,Aston Villa,3-3,Crystal Palace
+14,05/12/26,Bournemouth,0-2,Hull City
+14,05/12/26,Leeds United,2-1,Ipswich Town
+14,05/12/26,Manchester United,3-1,Coventry City
+14,05/12/26,Nottingham Forest,0-0,Brighton & Hove Albion
+14,05/12/26,Brentford,1-1,Manchester City
+14,06/12/26,Everton,2-2,Fulham
+14,06/12/26,Newcastle,0-1,Sunderland
+14,06/12/26,Tottenham,1-1,Arsenal
+15,12/12/26,Fulham,0-2,Brentford
+15,12/12/26,Ipswich Town,0-3,Newcastle
+15,12/12/26,Liverpool,0-0,Leeds United
+15,12/12/26,Manchester City,3-3,Chelsea
 15,13/12/26,Arsenal,vs,Bournemouth
 15,13/12/26,Brighton & Hove Albion,vs,Everton
 15,13/12/26,Sunderland,vs,Nottingham Forest
@@ -153,12 +153,12 @@ Rodada,Data,Time da Casa,Placar,Time Visitante
 16,19/12/26,Bournemouth,vs,Coventry City
 16,19/12/26,Leeds United,vs,Fulham
 16,19/12/26,Manchester City,vs,Hull City
-16,19/12/26,Nottingham Forest,vs,Everton
 16,19/12/26,Liverpool,vs,Tottenham
 16,20/12/26,Brighton & Hove Albion,vs,Ipswich Town
+16,20/12/26,Nottingham Forest,vs,Everton
 16,20/12/26,Sunderland,vs,Crystal Palace
 16,20/12/26,Arsenal,vs,Manchester United
-16,21/12/26,Chelsea,ADI,Aston Villa
+16,21/12/26,Chelsea,vs,Aston Villa
 17,26/12/26,Aston Villa,vs,Leeds United
 17,26/12/26,Everton,vs,Sunderland
 17,26/12/26,Fulham,vs,Brighton & Hove Albion

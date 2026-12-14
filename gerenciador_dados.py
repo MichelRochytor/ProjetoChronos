@@ -8,6 +8,7 @@ import os
 import glob
 import re
 import csv
+from bisect import bisect_left
 from datetime import datetime
 from collections import deque
 import pandas as pd # type: ignore
@@ -15,7 +16,11 @@ import numpy as np # type: ignore
 
 from config import _caminho
 from utils import (
+    tem_placar_valido,
     extrair_gols,
+    extrair_gols_validos,
+    PROB_BASE_CASA,
+    PROB_BASE_FORA,
     parse_data_historica,
     formatar_fase_universal,
     extrair_numero_rodada,
@@ -24,6 +29,11 @@ from utils import (
     calcular_soberba,
     estimar_probabilidades,
     canonicalizar_nome_time,
+    metadados_competicao_contexto,
+    estimar_chance_reserva_epoca,
+    avaliar_desempenho_contextual_jogo,
+    resumir_ultimos_5_contextual,
+    calcular_peso_contexto_h2h,
     UF_CLUBES_CONHECIDOS,
 )
 
@@ -66,9 +76,15 @@ class GerenciadorDados:
 
     def __init__(self):
         self.cache_anos = {}
+        self.cache_competicao_ano = {}         # Cache rápido por (competicao, ano) / filepath p/ Raio-X histórico
         self.memoria_h2h = {}                  # Mando específico: (mandante, visitante)
         self.memoria_confrontos_geral = {}     # Bilateral: frozenset([timeA, timeB])
+        self.jogos_por_time = {}               # Histórico global ordenado por time p/ últimos 5 jogos em qualquer época
         self.timeline_copas_por_time = {}
+        self._rating_time = {}
+        self._ult_ord_time = {}
+        self._ult5_contextual_time = {}
+        self._calendario_ord_por_time = {}
         self.copas_carregadas = False
         self.h2h_carregado = False
         self._jogos_registrados_set = set()    # Deduplicação: (data_str, mandante, visitante, placar)
@@ -78,11 +94,20 @@ class GerenciadorDados:
         """Limpa o cache de dados e remepea os anos em disco após novas importações."""
         if ano is not None:
             self.cache_anos.pop(ano, None)
+            chaves_rem = [k for k in self.cache_competicao_ano if isinstance(k, tuple) and len(k) == 2 and k[1] == ano]
+            for k in chaves_rem:
+                self.cache_competicao_ano.pop(k, None)
         else:
             self.cache_anos.clear()
+            self.cache_competicao_ano.clear()
             self.memoria_h2h.clear()
             self.memoria_confrontos_geral.clear()
+            self.jogos_por_time.clear()
             self.timeline_copas_por_time.clear()
+            self._rating_time.clear()
+            self._ult_ord_time.clear()
+            self._ult5_contextual_time.clear()
+            self._calendario_ord_por_time.clear()
             self._jogos_registrados_set.clear()
             self.h2h_carregado = False
             self.copas_carregadas = False
@@ -205,6 +230,15 @@ class GerenciadorDados:
         }
 
         self.timeline_copas_por_time.clear()
+        self.jogos_por_time.clear()
+        self._rating_time.clear()
+        self._ult_ord_time.clear()
+        self._ult5_contextual_time.clear()
+        self._calendario_ord_por_time.clear()
+
+        todos_jogos_jogados = []
+        calendario_bruto = {}
+        seq_fallback = 0
 
         for root, _, files in os.walk(pasta_base):
             csvs = [f for f in files if f.endswith('.csv')]
@@ -268,7 +302,9 @@ class GerenciadorDados:
                                 continue
 
                             placar = row[c_p].strip()
-                            gm, gv = extrair_gols(placar)
+                            gols_tupla = extrair_gols_validos(placar)
+                            placar_valido = gols_tupla is not None
+                            gm, gv = gols_tupla if placar_valido else (0, 0)
                             d_raw = row[c_d].strip() if c_d is not None and len(row) > c_d else ''
                             f_raw = row[c_f].strip() if c_f is not None and len(row) > c_f else ''
 
@@ -284,40 +320,62 @@ class GerenciadorDados:
                             self._jogos_registrados_set.add(chave_dedup)
 
                             fase_formatada = formatar_fase_universal(f_raw, f_raw, comp_nome)
+                            prio_comp, eh_mm, elo_base_comp = metadados_competicao_contexto(comp_nome, fase_formatada)
 
-                            # 1. Bilateral Geral (frozenset independente de mando)
-                            chave_geral = frozenset([m_canon, v_canon])
-                            if chave_geral not in self.memoria_confrontos_geral:
-                                self.memoria_confrontos_geral[chave_geral] = []
+                            jogo_dict = None
+                            if placar_valido:
+                                seq_fallback += 1
+                                ord_jogo = dt.toordinal() if dt is not None else (ano * 365 + (seq_fallback % 360))
 
-                            jogo_dict = {
-                                'data': dt,
-                                'competicao': comp_nome,
-                                'placar': placar,
-                                'mandante': m_canon,
-                                'visitante': v_canon,
-                                'fase': fase_formatada,
-                                'gols_m': gm,
-                                'gols_v': gv,
-                            }
-                            self.memoria_confrontos_geral[chave_geral].append(jogo_dict)
+                                # 1. Bilateral Geral (frozenset independente de mando)
+                                chave_geral = frozenset([m_canon, v_canon])
+                                if chave_geral not in self.memoria_confrontos_geral:
+                                    self.memoria_confrontos_geral[chave_geral] = []
 
-                            # 2. Mando específico
-                            chave_mando = (m_canon, v_canon)
-                            if chave_mando not in self.memoria_h2h:
-                                self.memoria_h2h[chave_mando] = {'v_m': 0, 'v_v': 0, 'e': 0, 'jogos': []}
-                            if gm > gv:
-                                self.memoria_h2h[chave_mando]['v_m'] += 1
-                            elif gv > gm:
-                                self.memoria_h2h[chave_mando]['v_v'] += 1
-                            else:
-                                self.memoria_h2h[chave_mando]['e'] += 1
-                            self.memoria_h2h[chave_mando]['jogos'].append(jogo_dict)
+                                jogo_dict = {
+                                    'data': dt,
+                                    'data_raw': d_raw,
+                                    'competicao': comp_nome,
+                                    'placar': placar,
+                                    'mandante': m_canon,
+                                    'visitante': v_canon,
+                                    'fase': fase_formatada,
+                                    'gols_m': gm,
+                                    'gols_v': gv,
+                                    'ano': ano,
+                                    'filepath': filepath,
+                                    'eh_copa': eh_copa,
+                                    'peso_contexto_h2h': 1.0,
+                                    '_ord': ord_jogo,
+                                    '_elo': elo_base_comp,
+                                }
+                                self.memoria_confrontos_geral[chave_geral].append(jogo_dict)
+                                todos_jogos_jogados.append(jogo_dict)
+                                self.jogos_por_time.setdefault(m_canon, []).append(jogo_dict)
+                                self.jogos_por_time.setdefault(v_canon, []).append(jogo_dict)
+
+                                # 2. Mando específico
+                                chave_mando = (m_canon, v_canon)
+                                if chave_mando not in self.memoria_h2h:
+                                    self.memoria_h2h[chave_mando] = {'v_m': 0, 'v_v': 0, 'e': 0, 'jogos': []}
+                                if gm > gv:
+                                    self.memoria_h2h[chave_mando]['v_m'] += 1
+                                elif gv > gm:
+                                    self.memoria_h2h[chave_mando]['v_v'] += 1
+                                else:
+                                    self.memoria_h2h[chave_mando]['e'] += 1
+                                self.memoria_h2h[chave_mando]['jogos'].append(jogo_dict)
+
+                            # Índice de calendário por equipe (jogos realizados + agenda futura para detecção de reservas)
+                            if dt is not None:
+                                dt_ord_cal = dt.toordinal()
+                                calendario_bruto.setdefault(m_canon, []).append((dt_ord_cal, prio_comp, eh_mm, 'C', jogo_dict))
+                                calendario_bruto.setdefault(v_canon, []).append((dt_ord_cal, prio_comp, eh_mm, 'F', jogo_dict))
 
                             # 3. Contexto de copas
                             if eh_copa and dt:
-                                res_m = 'V' if gm > gv else ('D' if gv > gm else 'E')
-                                res_v = 'V' if gv > gm else ('D' if gm > gv else 'E')
+                                res_m = ('V' if gm > gv else ('D' if gv > gm else 'E')) if placar_valido else '-'
+                                res_v = ('V' if gv > gm else ('D' if gm > gv else 'E')) if placar_valido else '-'
                                 self.timeline_copas_por_time.setdefault(m_canon, []).append({
                                     'data': dt, 'competicao': comp_nome, 'fase': fase_formatada,
                                     'adversario': v_canon, 'local': 'Casa', 'placar': placar,
@@ -334,8 +392,328 @@ class GerenciadorDados:
         for t in self.timeline_copas_por_time:
             self.timeline_copas_por_time[t].sort(key=lambda x: x['data'])
 
+        dt_min = datetime(1800, 1, 1)
+        for t in self.jogos_por_time:
+            self.jogos_por_time[t].sort(key=lambda x: x['data'] if x.get('data') is not None else dt_min, reverse=True)
+
+        self._precalcular_pesos_contextuais_h2h(todos_jogos_jogados, calendario_bruto)
+
         self.h2h_carregado = True
         self.copas_carregadas = True
+
+    def _precalcular_pesos_contextuais_h2h(self, todos_jogos: list, calendario_bruto: dict):
+        """
+        Calcula em passagem única cronológica (O(N), sem vazamento de dados futuros):
+        - Chance de time reserva na época de cada partida via cruzamento de calendário
+        - Força dinâmica e últimos 5 jogos contextuais estritamente 1 jogo antes do confronto
+        - Porcentagem pré-jogo na época (prob_m_epoca / prob_v_epoca) e peso_contexto_h2h
+        """
+        # 1. Estimar chance de time reserva a partir do calendário completo de cada clube
+        for time_c, lista_cal in calendario_bruto.items():
+            lista_cal.sort(key=lambda x: x[0])
+            self._calendario_ord_por_time[time_c] = [(x[0], x[1], x[2], x[3]) for x in lista_cal]
+            n_cal = len(lista_cal)
+
+            for i in range(n_cal):
+                d_at, p_at, mm_at, loc_at, j_ref = lista_cal[i]
+                if j_ref is None:
+                    continue
+
+                tem_ant = (i > 0 and (d_at - lista_cal[i - 1][0]) <= 4)
+                tem_prox = (i + 1 < n_cal and (lista_cal[i + 1][0] - d_at) <= 5)
+                if not tem_ant and not tem_prox:
+                    continue
+
+                dias_desde = None
+                prio_ant = 0.0
+                mm_ant = False
+                if tem_ant:
+                    melhor_score_ant = -1.0
+                    for k in range(i - 1, max(-1, i - 4), -1):
+                        d_k, p_k, mm_k, _, _ = lista_cal[k]
+                        diff_ant = d_at - d_k
+                        if diff_ant > 4:
+                            break
+                        d_efetivo = 1 if diff_ant <= 0 else diff_ant
+                        sc = p_k * 10.0 - d_efetivo + (2.0 if mm_k else 0.0)
+                        if sc > melhor_score_ant:
+                            melhor_score_ant = sc
+                            dias_desde = d_efetivo
+                            prio_ant = p_k
+                            mm_ant = mm_k
+
+                dias_ate = None
+                prio_prox = 0.0
+                mm_prox = False
+                loc_prox = 'C'
+                if tem_prox:
+                    melhor_score_prox = -1.0
+                    for k in range(i + 1, min(n_cal, i + 4)):
+                        d_k, p_k, mm_k, loc_k, _ = lista_cal[k]
+                        diff_prox = d_k - d_at
+                        if diff_prox > 5:
+                            break
+                        d_efetivo = 1 if diff_prox <= 0 else diff_prox
+                        sc = (100.0 if p_k > p_at else 0.0) + p_k * 10.0 - d_efetivo + (3.0 if mm_k else 0.0)
+                        if sc > melhor_score_prox:
+                            melhor_score_prox = sc
+                            dias_ate = d_efetivo
+                            prio_prox = p_k
+                            mm_prox = mm_k
+                            loc_prox = loc_k
+
+                c_res = estimar_chance_reserva_epoca(
+                    p_at, mm_at,
+                    dias_desde_ant=dias_desde, prio_ant=prio_ant, mm_ant=mm_ant,
+                    dias_ate_prox=dias_ate, prio_prox=prio_prox, mm_prox=mm_prox, loc_prox=loc_prox,
+                )
+                if c_res > 0.0:
+                    if loc_at == 'C':
+                        j_ref['chance_reserva_m'] = c_res
+                    else:
+                        j_ref['chance_reserva_v'] = c_res
+
+        # 2. Passagem cronológica estrita ("voltar 1 jogo antes" para cada partida da história)
+        todos_jogos.sort(key=lambda x: x['_ord'])
+        ratings = self._rating_time
+        ult_ords = self._ult_ord_time
+        ult5_map = self._ult5_contextual_time
+        uf_map = UF_CLUBES_CONHECIDOS
+
+        # Acumuladores leves por (competicao, ano, time) e forma recente p/ reconstruir as 42 features pré-jogo
+        stats_ca = {}       # (comp, ano, time) -> [pts, jogos, gm_c, gs_c, jc, gm_f, gs_f, jf]
+        ult_sg_casa = {}    # time -> deque(maxlen=5)
+        ult_sg_fora = {}    # time -> deque(maxlen=5)
+        ult_pts_geral = {}  # time -> deque(maxlen=5) de pontos (3, 1, 0)
+
+        for j in todos_jogos:
+            m = j['mandante']
+            v = j['visitante']
+            comp_j = j['competicao']
+            ano_j = j.get('ano', 2000)
+            eh_copa_j = j.get('eh_copa', False)
+            d_ord = j.pop('_ord', 0)
+            elo_base = j.pop('_elo', 1450.0)
+
+            if m not in ratings:
+                r_m = elo_base
+                ratings[m] = r_m
+                ult_ords[m] = d_ord
+                ult5_map[m] = deque(maxlen=5)
+            else:
+                r_m = ratings[m]
+                if d_ord - ult_ords[m] > 120:
+                    r_m = 0.80 * r_m + 0.20 * elo_base
+                    ratings[m] = r_m
+
+            if v not in ratings:
+                r_v = elo_base
+                ratings[v] = r_v
+                ult_ords[v] = d_ord
+                ult5_map[v] = deque(maxlen=5)
+            else:
+                r_v = ratings[v]
+                if d_ord - ult_ords[v] > 120:
+                    r_v = 0.80 * r_v + 0.20 * elo_base
+                    ratings[v] = r_v
+
+            # Snapshot pré-jogo das métricas de tabela, gols e momentum para calibração das 42 features
+            chave_sm = (comp_j, ano_j, m)
+            chave_sv = (comp_j, ano_j, v)
+            sm_ca = stats_ca.get(chave_sm)
+            sv_ca = stats_ca.get(chave_sv)
+
+            if sm_ca is None:
+                pts_mt = j_mt = gm_c = gs_c = jc = 0
+            else:
+                pts_mt, j_mt, gm_c, gs_c, jc = sm_ca[0], sm_ca[1], sm_ca[2], sm_ca[3], sm_ca[4]
+
+            if sv_ca is None:
+                pts_vt = j_vt = gm_f = gs_f = jf = 0
+            else:
+                pts_vt, j_vt, gm_f, gs_f, jf = sv_ca[0], sv_ca[1], sv_ca[5], sv_ca[6], sv_ca[7]
+
+            rod_est = min(38, ((j_mt + j_vt) // 2) + 1)
+            eh_sb = 1 if comp_j == 'Brasileirão Série B' else 0
+            uf_m = uf_map.get(m)
+            eh_cls = 1 if (uf_m and uf_m == uf_map.get(v)) else 0
+
+            if eh_copa_j:
+                pos_m_est = 0
+                pos_v_est = 0
+            else:
+                ppg_m = (pts_mt / j_mt) if j_mt > 0 else 1.30
+                ppg_v = (pts_vt / j_vt) if j_vt > 0 else 1.30
+                pos_m_est = max(1, min(20, int(20.5 - (ppg_m / 2.45) * 19.0)))
+                pos_v_est = max(1, min(20, int(20.5 - (ppg_v / 2.45) * 19.0)))
+
+            med_gmc = (gm_c / jc) if jc > 0 else 1.25
+            med_gsc = (gs_c / jc) if jc > 0 else 1.00
+            med_gmf = (gm_f / jf) if jf > 0 else 1.00
+            med_gsf = (gs_f / jf) if jf > 0 else 1.25
+            sg_cm = gm_c - gs_c
+            sg_fv = gm_f - gs_f
+
+            dq_sgc = ult_sg_casa.get(m)
+            dq_sgf = ult_sg_fora.get(v)
+            s5_cm = sum(dq_sgc) if dq_sgc else 0
+            s5_fv = sum(dq_sgf) if dq_sgf else 0
+
+            dq_pm = ult_pts_geral.get(m)
+            if dq_pm:
+                n_pm = len(dq_pm)
+                aprov_5m = sum(dq_pm) / (3.0 * n_pm)
+                mom_5m = sum(val * idx_w for idx_w, val in enumerate(dq_pm, 1)) / (n_pm * (n_pm + 1) * 0.5)
+            else:
+                aprov_5m = 0.50
+                mom_5m = 1.50
+
+            dq_pv = ult_pts_geral.get(v)
+            if dq_pv:
+                n_pv = len(dq_pv)
+                aprov_5v = sum(dq_pv) / (3.0 * n_pv)
+                mom_5v = sum(val * idx_w for idx_w, val in enumerate(dq_pv, 1)) / (n_pv * (n_pv + 1) * 0.5)
+            else:
+                aprov_5v = 0.50
+                mom_5v = 1.50
+
+            j['_f42'] = (
+                rod_est, eh_sb, eh_cls, pos_m_est, pos_v_est,
+                med_gmc, med_gsc, med_gmf, med_gsf,
+                sg_cm, sg_fv, s5_cm, s5_fv,
+                aprov_5m, aprov_5v, mom_5m, mom_5v,
+            )
+
+            u5_m = ult5_map[m]
+            u5_v = ult5_map[v]
+            forma_m, dif5_m, desg5_m = resumir_ultimos_5_contextual(u5_m) if u5_m else (0.50, 0.50, 0.0)
+            forma_v, dif5_v, desg5_v = resumir_ultimos_5_contextual(u5_v) if u5_v else (0.50, 0.50, 0.0)
+
+            diff_elo = (r_m + 60.0 + (forma_m - 0.50) * 120.0) - (r_v + (forma_v - 0.50) * 120.0)
+            if diff_elo > 900.0:
+                diff_elo = 900.0
+            elif diff_elo < -900.0:
+                diff_elo = -900.0
+
+            exp_m = 1.0 / (1.0 + 10.0 ** (-diff_elo / 400.0))
+            p_emp = 0.24 + 0.08 * (1.0 - abs(2.0 * exp_m - 1.0))
+            prob_m = (1.0 - p_emp) * exp_m
+            prob_v = (1.0 - p_emp) * (1.0 - exp_m)
+
+            res_m = j.get('chance_reserva_m', 0.0)
+            res_v = j.get('chance_reserva_v', 0.0)
+            gm = j['gols_m']
+            gv = j['gols_v']
+
+            peso_ctx = calcular_peso_contexto_h2h(
+                gm, gv, prob_m, prob_v, res_m, res_v,
+                dif5_m=dif5_m, dif5_v=dif5_v, desg5_m=desg5_m, desg5_v=desg5_v,
+            )
+
+            j['prob_m_epoca'] = prob_m
+            j['prob_v_epoca'] = prob_v
+            j['dif_ult5_m'] = dif5_m
+            j['dif_ult5_v'] = dif5_v
+            j['peso_contexto_h2h'] = peso_ctx
+
+            # Atualização pós-jogo para alimentar as partidas seguintes
+            if gm > gv:
+                res_str_m, res_str_v = 'V', 'D'
+                pts_j_m, pts_j_v = 3, 0
+            elif gv > gm:
+                res_str_m, res_str_v = 'D', 'V'
+                pts_j_m, pts_j_v = 0, 3
+            else:
+                res_str_m, res_str_v = 'E', 'E'
+                pts_j_m, pts_j_v = 1, 1
+
+            u5_m.append(avaliar_desempenho_contextual_jogo(res_str_m, prob_m, res_m, PROB_BASE_CASA))
+            u5_v.append(avaliar_desempenho_contextual_jogo(res_str_v, prob_v, res_v, PROB_BASE_FORA))
+
+            if sm_ca is None:
+                stats_ca[chave_sm] = [pts_j_m, 1, gm, gv, 1, 0, 0, 0]
+            else:
+                sm_ca[0] += pts_j_m
+                sm_ca[1] += 1
+                sm_ca[2] += gm
+                sm_ca[3] += gv
+                sm_ca[4] += 1
+
+            if sv_ca is None:
+                stats_ca[chave_sv] = [pts_j_v, 1, 0, 0, 0, gv, gm, 1]
+            else:
+                sv_ca[0] += pts_j_v
+                sv_ca[1] += 1
+                sv_ca[5] += gv
+                sv_ca[6] += gm
+                sv_ca[7] += 1
+
+            if dq_sgc is None:
+                ult_sg_casa[m] = deque([gm - gv], maxlen=5)
+            else:
+                dq_sgc.append(gm - gv)
+
+            if dq_sgf is None:
+                ult_sg_fora[v] = deque([gv - gm], maxlen=5)
+            else:
+                dq_sgf.append(gv - gm)
+
+            if dq_pm is None:
+                ult_pts_geral[m] = deque([pts_j_m], maxlen=5)
+            else:
+                dq_pm.append(pts_j_m)
+
+            if dq_pv is None:
+                ult_pts_geral[v] = deque([pts_j_v], maxlen=5)
+            else:
+                dq_pv.append(pts_j_v)
+
+            s_m = 1.0 if gm > gv else (0.0 if gv > gm else 0.5)
+            mult_g = 1.0 + min(0.50, max(0, abs(gm - gv) - 1) * 0.18)
+            k_base = 22.0 * mult_g
+            if gm < gv:
+                k_m = k_base * (1.0 - 0.55 * res_m)
+                k_v = k_base * (1.0 - 0.35 * res_m)
+            elif gv < gm:
+                k_v = k_base * (1.0 - 0.55 * res_v)
+                k_m = k_base * (1.0 - 0.35 * res_v)
+            else:
+                k_m = k_base * (1.0 - 0.30 * res_m)
+                k_v = k_base * (1.0 - 0.30 * res_v)
+
+            ratings[m] = r_m + k_m * (s_m - exp_m)
+            ratings[v] = r_v + k_v * ((1.0 - s_m) - (1.0 - exp_m))
+            ult_ords[m] = d_ord
+            ult_ords[v] = d_ord
+
+    def _estimar_reserva_incremental(self, time_canon: str, dt, comp: str, fase: str) -> float:
+        """Calcula chance de reserva via busca binária no calendário quando um confronto novo é registrado."""
+        if not isinstance(dt, datetime):
+            return 0.0
+        lista = self._calendario_ord_por_time.get(time_canon)
+        if not lista:
+            return 0.0
+        d_at = dt.toordinal()
+        p_at, mm_at, _ = metadados_competicao_contexto(comp, fase)
+        idx = bisect_left(lista, (d_at, -1.0, False, ''))
+
+        dias_desde, prio_ant, mm_ant = None, 0.0, False
+        for k in range(max(0, idx - 3), min(len(lista), idx + 1)):
+            d_k, p_k, mm_k, _ = lista[k]
+            if 0 < d_at - d_k <= 4 and p_k > prio_ant:
+                dias_desde, prio_ant, mm_ant = d_at - d_k, p_k, mm_k
+
+        dias_ate, prio_prox, mm_prox, loc_prox = None, 0.0, False, 'C'
+        for k in range(max(0, idx), min(len(lista), idx + 4)):
+            d_k, p_k, mm_k, loc_k = lista[k]
+            if 0 < d_k - d_at <= 5 and p_k > prio_prox:
+                dias_ate, prio_prox, mm_prox, loc_prox = d_k - d_at, p_k, mm_k, loc_k
+
+        return estimar_chance_reserva_epoca(
+            p_at, mm_at,
+            dias_desde_ant=dias_desde, prio_ant=prio_ant, mm_ant=mm_ant,
+            dias_ate_prox=dias_ate, prio_prox=prio_prox, mm_prox=mm_prox, loc_prox=loc_prox,
+        )
 
     def carregar_base_copas_global(self):
         """Carrega e indexa todas as competições e histórico de copas."""
@@ -344,6 +722,8 @@ class GerenciadorDados:
 
     def registrar_confronto(self, m: str, v: str, placar: str, dt, comp: str, fase: str):
         """Registra confronto individual no histórico mando-específico e bilateral com deduplicação."""
+        if not tem_placar_valido(placar):
+            return
         m_canon = canonicalizar_nome_time(m)
         v_canon = canonicalizar_nome_time(v)
         dt_key = dt.strftime('%Y-%m-%d') if isinstance(dt, datetime) else str(dt)
@@ -353,10 +733,32 @@ class GerenciadorDados:
         self._jogos_registrados_set.add(chave_dedup)
 
         gm, gv = extrair_gols(placar)
+        _, _, elo_base = metadados_competicao_contexto(comp, fase)
+        r_m = self._rating_time.get(m_canon, elo_base)
+        r_v = self._rating_time.get(v_canon, elo_base)
+        forma_m, dif5_m, desg5_m = resumir_ultimos_5_contextual(self._ult5_contextual_time.get(m_canon))
+        forma_v, dif5_v, desg5_v = resumir_ultimos_5_contextual(self._ult5_contextual_time.get(v_canon))
+
+        diff_elo = max(-900.0, min(900.0, (r_m + 60.0 + (forma_m - 0.5) * 120.0) - (r_v + (forma_v - 0.5) * 120.0)))
+        exp_m = 1.0 / (1.0 + 10.0 ** (-diff_elo / 400.0))
+        p_emp = 0.24 + 0.08 * (1.0 - abs(2.0 * exp_m - 1.0))
+        prob_m = (1.0 - p_emp) * exp_m
+        prob_v = (1.0 - p_emp) * (1.0 - exp_m)
+        res_m = self._estimar_reserva_incremental(m_canon, dt, comp, fase)
+        res_v = self._estimar_reserva_incremental(v_canon, dt, comp, fase)
+        peso_ctx = calcular_peso_contexto_h2h(
+            gm, gv, prob_m, prob_v, res_m, res_v,
+            dif5_m=dif5_m, dif5_v=dif5_v, desg5_m=desg5_m, desg5_v=desg5_v,
+        )
+
         jogo_dict = {
             'data': dt, 'competicao': comp, 'placar': placar,
             'mandante': m_canon, 'visitante': v_canon, 'fase': fase,
-            'gols_m': gm, 'gols_v': gv
+            'gols_m': gm, 'gols_v': gv,
+            'prob_m_epoca': round(prob_m, 4), 'prob_v_epoca': round(prob_v, 4),
+            'chance_reserva_m': res_m, 'chance_reserva_v': res_v,
+            'dif_ult5_m': dif5_m, 'dif_ult5_v': dif5_v,
+            'peso_contexto_h2h': peso_ctx,
         }
 
         # 1. Registro Mando Específico (m casa, v fora)
@@ -376,6 +778,12 @@ class GerenciadorDados:
         if chave_geral not in self.memoria_confrontos_geral:
             self.memoria_confrontos_geral[chave_geral] = []
         self.memoria_confrontos_geral[chave_geral].append(jogo_dict)
+
+        # 3. Índice por equipe
+        for t_c in (m_canon, v_canon):
+            lst_t = self.jogos_por_time.setdefault(t_c, [])
+            lst_t.append(jogo_dict)
+            lst_t.sort(key=lambda x: x['data'] if x.get('data') is not None else datetime(1800, 1, 1), reverse=True)
 
     def obter_h2h_completo(self, mandante: str, visitante: str, data_limite=None, competicao: str = None) -> dict:
         """
@@ -424,18 +832,31 @@ class GerenciadorDados:
         emp_mando = 0
         jogos_mando_count = 0
 
+        peso_vm_geral = 0.0
+        peso_vv_geral = 0.0
+        peso_emp_geral = 0.0
+
+        peso_vm_mando = 0.0
+        peso_vv_mando = 0.0
+        peso_emp_mando = 0.0
+
         soma_pts_decay = 0.0
         soma_pesos_decay = 0.0
+
+        dt_ref = data_limite if data_limite is not None else (
+            jogos_ordenados[0].get('data') if jogos_ordenados else None
+        )
 
         for idx_j, j in enumerate(jogos_ordenados):
             is_mandante_atual_home = (j['mandante'] == m_canon)
             gm = j.get('gols_m', 0)
             gv = j.get('gols_v', 0)
+            peso_ctx = float(j.get('peso_contexto_h2h', 1.0))
 
-            # Cálculo de peso com time-decay (jogos mais recentes pesam mais)
+            # Cálculo de peso com time-decay (jogos mais recentes pesam mais) + peso contextual retroativo
             dt_j = j.get('data')
-            if data_limite is not None and dt_j is not None:
-                anos_atras = max(0.0, (data_limite - dt_j).days / 365.25)
+            if dt_ref is not None and dt_j is not None:
+                anos_atras = max(0.0, (dt_ref - dt_j).days / 365.25)
                 peso_tempo = float(np.exp(-0.12 * anos_atras))
             else:
                 peso_tempo = 0.88 ** idx_j
@@ -444,41 +865,63 @@ class GerenciadorDados:
                 gols_m_geral += gm
                 gols_v_geral += gv
                 jogos_mando_count += 1
-                peso_jogo = peso_tempo * 1.25
+                peso_jogo = peso_tempo * 1.25 * peso_ctx
                 if gm > gv:
                     v_m_geral += 1
                     v_m_mando += 1
+                    peso_vm_geral += peso_ctx
+                    peso_vm_mando += peso_ctx
                     pts_m_jogo = 1.0
                 elif gv > gm:
                     v_v_geral += 1
                     v_v_mando += 1
+                    peso_vv_geral += peso_ctx
+                    peso_vv_mando += peso_ctx
                     pts_m_jogo = 0.0
                 else:
                     emp_geral += 1
                     emp_mando += 1
+                    peso_emp_geral += peso_ctx
+                    peso_emp_mando += peso_ctx
                     pts_m_jogo = 1.0 / 3.0
             else:
                 gols_m_geral += gv
                 gols_v_geral += gm
-                peso_jogo = peso_tempo * 0.85
+                peso_jogo = peso_tempo * 0.85 * peso_ctx
                 if gv > gm:
                     v_m_geral += 1
+                    peso_vm_geral += peso_ctx
                     pts_m_jogo = 1.0
                 elif gm > gv:
                     v_v_geral += 1
+                    peso_vv_geral += peso_ctx
                     pts_m_jogo = 0.0
                 else:
                     emp_geral += 1
+                    peso_emp_geral += peso_ctx
                     pts_m_jogo = 1.0 / 3.0
 
             soma_pts_decay += pts_m_jogo * peso_jogo
             soma_pesos_decay += peso_jogo
 
         tot_geral = len(jogos_ordenados)
-        taxa_m_geral = (v_m_geral / tot_geral) if tot_geral > 0 else 0.5
-        taxa_m_mando = (v_m_mando / jogos_mando_count) if jogos_mando_count > 0 else 0.5
+        peso_tot_geral = peso_vm_geral + peso_emp_geral + peso_vv_geral
+        peso_tot_mando = peso_vm_mando + peso_emp_mando + peso_vv_mando
+        peso_medio_h2h = (peso_tot_geral / tot_geral) if tot_geral > 0 else 1.0
 
-        # Aproveitamento H2H com fator de dúvida (Bayesian shrinkage k=2.0 p/ neutro 0.50) e time-decay
+        if peso_tot_geral > 0:
+            duvida_curta = max(0.0, 1.0 - peso_tot_geral)
+            taxa_m_geral = (peso_vm_geral + duvida_curta * 0.5) / (peso_tot_geral + duvida_curta)
+        else:
+            taxa_m_geral = 0.5
+
+        if peso_tot_mando > 0:
+            duvida_mando = max(0.0, 1.0 - peso_tot_mando)
+            taxa_m_mando = (peso_vm_mando + duvida_mando * 0.5) / (peso_tot_mando + duvida_mando)
+        else:
+            taxa_m_mando = 0.5
+
+        # Aproveitamento H2H com fator de dúvida (Bayesian shrinkage k=2.0 p/ neutro 0.50), time-decay e peso contextual
         fator_duvida = 2.0
         aproveitamento_m = (soma_pts_decay + fator_duvida * 0.5) / (soma_pesos_decay + fator_duvida)
 
@@ -490,6 +933,11 @@ class GerenciadorDados:
             'vits_m_geral': v_m_geral,
             'vits_v_geral': v_v_geral,
             'empates_geral': emp_geral,
+            'peso_vits_m_geral': round(peso_vm_geral, 4),
+            'peso_vits_v_geral': round(peso_vv_geral, 4),
+            'peso_empates_geral': round(peso_emp_geral, 4),
+            'peso_total_geral': round(peso_tot_geral, 4),
+            'peso_medio_h2h': round(peso_medio_h2h, 4),
             'gols_m_geral': gols_m_geral,
             'gols_v_geral': gols_v_geral,
             'taxa_m_geral': taxa_m_geral,
@@ -497,6 +945,10 @@ class GerenciadorDados:
             'vits_m_mando': v_m_mando,
             'vits_v_mando': v_v_mando,
             'empates_mando': emp_mando,
+            'peso_vits_m_mando': round(peso_vm_mando, 4),
+            'peso_vits_v_mando': round(peso_vv_mando, 4),
+            'peso_empates_mando': round(peso_emp_mando, 4),
+            'peso_total_mando': round(peso_tot_mando, 4),
             'taxa_m_mando': taxa_m_mando,
             'aproveitamento_m': round(aproveitamento_m, 4),
             'jogos': jogos_ordenados,
@@ -707,6 +1159,8 @@ class GerenciadorDados:
             'H2H_Vits_M_Casa', 'H2H_Derrotas_M_Casa',
             'H2H_Vits_V_Fora', 'H2H_Derrotas_V_Fora',
             'H2H_Empates_H2H', 'H2H_Taxa_Vits_M', 'H2H_Aproveitamento_M',
+            'H2H_Peso_Vits_M_Casa', 'H2H_Peso_Derrotas_M_Casa',
+            'H2H_Peso_Empates_H2H', 'H2H_Peso_Total', 'H2H_Peso_Medio',
             # Auxiliares de Probabilidades e Favoritismo
             'Prob_Vit_M', 'Prob_Emp', 'Prob_Vit_V', 'Favorito', 'Zebra',
         ]
@@ -853,7 +1307,7 @@ class GerenciadorDados:
             features['Alerta_Copa'].append(alerta)
             features['Risco_Soberba'].append(max(risco_copa, soberba_m, soberba_v))
 
-            # 7. Memória H2H (acumulado pré-jogo)
+            # 7. Memória H2H (acumulado pré-jogo com pesos contextuais retroativos)
             h2h_info = self.obter_h2h_completo(m, v, data_limite=dt)
             vits_m_casa = int(h2h_info['vits_m_mando'])
             derrs_m_casa = int(h2h_info['vits_v_mando'])
@@ -862,6 +1316,7 @@ class GerenciadorDados:
             emp_h2h = int(h2h_info['empates_mando'])
             taxa_vits_m = round(h2h_info['taxa_m_geral'], 4)
             aprov_h2h_m = round(h2h_info['aproveitamento_m'], 4)
+            peso_tot_h2h = float(h2h_info['peso_total_geral'])
 
             features['H2H_Vits_M_Casa'].append(vits_m_casa)
             features['H2H_Derrotas_M_Casa'].append(derrs_m_casa)
@@ -870,6 +1325,11 @@ class GerenciadorDados:
             features['H2H_Empates_H2H'].append(emp_h2h)
             features['H2H_Taxa_Vits_M'].append(taxa_vits_m)
             features['H2H_Aproveitamento_M'].append(aprov_h2h_m)
+            features['H2H_Peso_Vits_M_Casa'].append(h2h_info['peso_vits_m_mando'])
+            features['H2H_Peso_Derrotas_M_Casa'].append(h2h_info['peso_vits_v_mando'])
+            features['H2H_Peso_Empates_H2H'].append(h2h_info['peso_empates_mando'])
+            features['H2H_Peso_Total'].append(peso_tot_h2h)
+            features['H2H_Peso_Medio'].append(h2h_info['peso_medio_h2h'])
 
             # Estimar probabilidades do confronto
             probs = estimar_probabilidades(
@@ -884,6 +1344,7 @@ class GerenciadorDados:
                 soberba_m=soberba_m, soberba_v=soberba_v,
                 h2h_aprov_m=aprov_h2h_m,
                 eh_serie_b=eh_serie_b,
+                h2h_peso_total=peso_tot_h2h,
             )
             features['Prob_Vit_M'].append(probs['pct_m'])
             features['Prob_Emp'].append(probs['pct_e'])
@@ -1036,7 +1497,7 @@ class GerenciadorDados:
             features['Alerta_Copa'].append(alerta)
             features['Risco_Soberba'].append(risco_copa)
 
-            # 7. Memória H2H
+            # 7. Memória H2H (com pesos contextuais retroativos)
             h2h_info = self.obter_h2h_completo(m, v, data_limite=dt)
             vits_m_casa = int(h2h_info['vits_m_mando'])
             derrs_m_casa = int(h2h_info['vits_v_mando'])
@@ -1045,6 +1506,7 @@ class GerenciadorDados:
             emp_h2h = int(h2h_info['empates_mando'])
             taxa_vits_m = round(h2h_info['taxa_m_geral'], 4)
             aprov_h2h_m = round(h2h_info['aproveitamento_m'], 4)
+            peso_tot_h2h = float(h2h_info['peso_total_geral'])
 
             features['H2H_Vits_M_Casa'].append(vits_m_casa)
             features['H2H_Derrotas_M_Casa'].append(derrs_m_casa)
@@ -1053,6 +1515,11 @@ class GerenciadorDados:
             features['H2H_Empates_H2H'].append(emp_h2h)
             features['H2H_Taxa_Vits_M'].append(taxa_vits_m)
             features['H2H_Aproveitamento_M'].append(aprov_h2h_m)
+            features['H2H_Peso_Vits_M_Casa'].append(h2h_info['peso_vits_m_mando'])
+            features['H2H_Peso_Derrotas_M_Casa'].append(h2h_info['peso_vits_v_mando'])
+            features['H2H_Peso_Empates_H2H'].append(h2h_info['peso_empates_mando'])
+            features['H2H_Peso_Total'].append(peso_tot_h2h)
+            features['H2H_Peso_Medio'].append(h2h_info['peso_medio_h2h'])
 
             probs = estimar_probabilidades(
                 mom_m=mom_m, mom_v=mom_v,
@@ -1065,6 +1532,7 @@ class GerenciadorDados:
                 soberba_m=soberba_m, soberba_v=soberba_v,
                 h2h_aprov_m=aprov_h2h_m,
                 eh_serie_b=0,
+                h2h_peso_total=peso_tot_h2h,
             )
             features['Prob_Vit_M'].append(probs['pct_m'])
             features['Prob_Emp'].append(probs['pct_e'])
@@ -1090,24 +1558,317 @@ class GerenciadorDados:
 
         return df
 
+    def _carregar_mapa_regiao(self, ano: int) -> dict:
+        """Carrega o mapeamento de UF/região dos clubes para o ano informado (com fallback canônico)."""
+        path_times = _caminho(f'dados/brasil/times/times{ano}.csv')
+        mapa_regiao = dict(UF_CLUBES_CONHECIDOS)
+        if os.path.exists(path_times) and os.path.getsize(path_times) > 50:
+            try:
+                df_times = self._ler_csv_seguro(path_times)
+                if 'time' in df_times.columns and 'região' in df_times.columns:
+                    for _, r_t in df_times.iterrows():
+                        t_raw = str(r_t['time']).strip()
+                        reg_val = str(r_t['região']).strip()
+                        if t_raw and reg_val:
+                            mapa_regiao[t_raw] = reg_val
+                            mapa_regiao[canonicalizar_nome_time(t_raw)] = reg_val
+            except Exception:
+                pass
+        return mapa_regiao
+
+    def _localizar_csv_competicao_ano(self, competicao: str, ano: int) -> tuple[str, bool]:
+        """Localiza o arquivo CSV exato e indica se é copa para (competicao, ano)."""
+        copas_padroes = {
+            'Copa do Brasil':        f'dados/brasil/copadobrasil/copadobrasil{ano}.csv',
+            'Libertadores':          f'dados/internacional/libertadores/libertadores{ano}.csv',
+            'Sudamericana':          f'dados/internacional/sudamericana/sudamericana{ano}.csv',
+            'UEFA Champions League': f'dados/internacional/championsleague/champions*{ano}.csv',
+            'UEFA Europa League':    f'dados/internacional/europaleague/europaleague*{ano}.csv',
+            'Copa do Nordeste':      f'dados/brasil/copadonordeste/copadonordeste{ano}.csv',
+            'Copa Verde':            f'dados/brasil/copaverde/copaverde{ano}.csv',
+            'Copa do Mundo':         f'dados/internacional/copadomundo/*{ano}.csv',
+        }
+        if competicao in copas_padroes:
+            for p in glob.glob(_caminho(copas_padroes[competicao])):
+                if os.path.exists(p) and os.path.getsize(p) > 50:
+                    return p, True
+
+        ligas_padroes = {
+            'Brasileirão Série A': f'dados/brasil/brasileiraoA/brasileiraoA{ano}.csv',
+            'Brasileirão Série B': f'dados/brasil/brasileiraoB/brasileiraoB{ano}.csv',
+            'Brasileirão Série C': f'dados/brasil/brasileiraoC/brasileiraoC{ano}.csv',
+            'Brasileirão Série D': f'dados/brasil/brasileiraoD/brasileiraoD{ano}.csv',
+            'Premier League':      f'dados/inglaterra/premier/premier*{ano}.csv',
+            'Championship':        f'dados/inglaterra/championship/*{ano}.csv',
+            'La Liga':             f'dados/espanha/laligaA/laliga*{ano}.csv',
+            'La Liga 2':           f'dados/espanha/laligaB/*{ano}.csv',
+            'Italiano':            f'dados/italia/serieA*{ano}.csv',
+            'Campeonato Francês':  f'dados/franca/ligue1/ligue1*{ano}.csv',
+        }
+        if competicao in ligas_padroes:
+            for p in glob.glob(_caminho(ligas_padroes[competicao])):
+                if os.path.exists(p) and os.path.getsize(p) > 50:
+                    return p, False
+
+        # Verificar estaduais
+        pasta_est = _caminho('dados/brasil/estaduais')
+        if os.path.exists(pasta_est):
+            for sub, nome_est in self.NOME_ESTADUAIS_MAP.items():
+                if nome_est == competicao:
+                    p_est = os.path.join(pasta_est, sub, f"{sub}{ano}.csv")
+                    if os.path.exists(p_est) and os.path.getsize(p_est) > 50:
+                        return p_est, False
+
+        return "", False
+
+    def _obter_df_competicao_ano(
+        self,
+        competicao: str,
+        ano: int,
+        filepath: str = None,
+        eh_copa: bool = None,
+    ) -> pd.DataFrame:
+        """
+        Retorna o DataFrame processado (com todas as 42 features pré-jogo) apenas da competição
+        e temporada solicitadas, utilizando cache instantâneo sem precisar processar todos os torneios do ano.
+        """
+        self.carregar_base_copas_global()
+
+        if ano in self.cache_anos:
+            df_ano = self.cache_anos[ano]
+            if 'Competicao' in df_ano.columns:
+                df_sub = df_ano[df_ano['Competicao'] == competicao]
+                if not df_sub.empty:
+                    return df_sub
+
+        chave_comp = (competicao, int(ano))
+        if chave_comp in self.cache_competicao_ano:
+            return self.cache_competicao_ano[chave_comp]
+        if filepath and filepath in self.cache_competicao_ano:
+            return self.cache_competicao_ano[filepath]
+
+        caminho_csv = filepath if (filepath and os.path.exists(filepath)) else ""
+        is_copa = bool(eh_copa) if eh_copa is not None else False
+        if not caminho_csv:
+            caminho_csv, is_copa_det = self._localizar_csv_competicao_ano(competicao, int(ano))
+            if eh_copa is None:
+                is_copa = is_copa_det
+        elif eh_copa is None:
+            is_copa = competicao in (
+                'Copa do Brasil', 'Libertadores', 'Sudamericana',
+                'UEFA Champions League', 'UEFA Europa League', 'Europa League',
+                'Copa do Nordeste', 'Copa Verde', 'Copa do Mundo',
+            )
+
+        if not caminho_csv or not os.path.exists(caminho_csv):
+            return pd.DataFrame()
+
+        try:
+            df = self._ler_csv_seguro(caminho_csv)
+            df['Competicao'] = competicao
+            df['Eh_Serie_B'] = 1 if competicao in ('Brasileirão Série B', 'Championship', 'La Liga 2') else 0
+            df['Ano'] = int(ano)
+            mapa_regiao = self._carregar_mapa_regiao(int(ano))
+            if is_copa:
+                df_proc = self._processar_copa(df, mapa_regiao, int(ano), competicao)
+            else:
+                df_proc = self._processar_campeonato_liga(df, mapa_regiao, int(ano), competicao)
+
+            self.cache_competicao_ano[chave_comp] = df_proc
+            self.cache_competicao_ano[caminho_csv] = df_proc
+            return df_proc
+        except Exception:
+            return pd.DataFrame()
+
+    def obter_jogo_historico_completo(self, jogo_h2h: dict) -> pd.Series:
+        """
+        Reconstrói a linha completa (pd.Series com todas as 42 features pré-jogo, probabilidades,
+        classificação e contexto de copas da época) para qualquer partida histórica clicada no H2H.
+        """
+        self.carregar_base_copas_global()
+
+        comp = str(jogo_h2h.get('competicao', '') or '').strip()
+        dt_alvo = jogo_h2h.get('data')
+        ano = jogo_h2h.get('ano')
+        if not ano:
+            ano = dt_alvo.year if isinstance(dt_alvo, datetime) else 2026
+        filepath = jogo_h2h.get('filepath')
+        eh_copa = jogo_h2h.get('eh_copa')
+
+        m_alvo = canonicalizar_nome_time(str(jogo_h2h.get('mandante', '')))
+        v_alvo = canonicalizar_nome_time(str(jogo_h2h.get('visitante', '')))
+        gm_alvo = int(jogo_h2h.get('gols_m', 0))
+        gv_alvo = int(jogo_h2h.get('gols_v', 0))
+        placar_alvo = str(jogo_h2h.get('placar', f'{gm_alvo}-{gv_alvo}')).strip()
+
+        df_comp = self._obter_df_competicao_ano(comp, int(ano), filepath=filepath, eh_copa=eh_copa)
+
+        # Fallback caso temporada europeia tenha cruzado ano civil sem filepath direto
+        if df_comp.empty and not filepath and isinstance(dt_alvo, datetime):
+            for ano_alt in (dt_alvo.year - 1, dt_alvo.year, dt_alvo.year + 1):
+                if ano_alt != int(ano):
+                    df_comp = self._obter_df_competicao_ano(comp, ano_alt, eh_copa=eh_copa)
+                    if not df_comp.empty:
+                        ano = ano_alt
+                        break
+
+        if not df_comp.empty:
+            m_col = df_comp['Time da Casa'].astype(str).apply(canonicalizar_nome_time)
+            v_col = df_comp['Time Visitante'].astype(str).apply(canonicalizar_nome_time)
+            candidatos = df_comp[(m_col == m_alvo) & (v_col == v_alvo)]
+
+            if not candidatos.empty:
+                if dt_alvo is not None and 'Data_Datetime' in candidatos.columns:
+                    exatos_dt = candidatos[candidatos['Data_Datetime'] == pd.Timestamp(dt_alvo)]
+                    if not exatos_dt.empty:
+                        return exatos_dt.iloc[0].copy()
+
+                    # Caso haja pequena diferença de dia, pega o placar igual ou data mais próxima
+                    exatos_placar = candidatos[
+                        (candidatos['Gols_Mandante'] == gm_alvo) & (candidatos['Gols_Visitante'] == gv_alvo)
+                    ]
+                    if not exatos_placar.empty:
+                        return exatos_placar.iloc[0].copy()
+
+                    validos_dt = candidatos.dropna(subset=['Data_Datetime']).copy()
+                    if not validos_dt.empty:
+                        diffs = (validos_dt['Data_Datetime'] - pd.Timestamp(dt_alvo)).abs()
+                        return validos_dt.loc[diffs.idxmin()].copy()
+
+                exatos_placar = candidatos[
+                    (candidatos['Gols_Mandante'] == gm_alvo) & (candidatos['Gols_Visitante'] == gv_alvo)
+                ]
+                if not exatos_placar.empty:
+                    return exatos_placar.iloc[0].copy()
+                return candidatos.iloc[0].copy()
+
+        # Fallback sintético resiliente caso o CSV original não esteja disponível
+        dt_ts = pd.Timestamp(dt_alvo) if dt_alvo is not None else None
+        h2h_prev = self.obter_h2h_completo(m_alvo, v_alvo, data_limite=dt_alvo)
+        ctx_m = self.obter_contexto_copa(m_alvo, dt_alvo)
+        ctx_v = self.obter_contexto_copa(v_alvo, dt_alvo)
+        ult_casa = self.obter_ultimos_jogos(m_alvo, 'casa', dt_ts, 5) if dt_ts is not None else []
+        ult_fora = self.obter_ultimos_jogos(v_alvo, 'fora', dt_ts, 5) if dt_ts is not None else []
+
+        saldo_5_m = sum(j['gols_pro'] - j['gols_contra'] for j in ult_casa)
+        saldo_5_v = sum(j['gols_pro'] - j['gols_contra'] for j in ult_fora)
+        media_gm_c = (sum(j['gols_pro'] for j in ult_casa) / len(ult_casa)) if ult_casa else 1.25
+        media_gs_c = (sum(j['gols_contra'] for j in ult_casa) / len(ult_casa)) if ult_casa else 1.00
+        media_gm_f = (sum(j['gols_pro'] for j in ult_fora) / len(ult_fora)) if ult_fora else 1.00
+        media_gs_f = (sum(j['gols_contra'] for j in ult_fora) / len(ult_fora)) if ult_fora else 1.25
+        seq_m = ''.join(('V' if j['gols_pro'] > j['gols_contra'] else ('E' if j['gols_pro'] == j['gols_contra'] else 'D')) for j in reversed(ult_casa)) or '-'
+        seq_v = ''.join(('V' if j['gols_pro'] > j['gols_contra'] else ('E' if j['gols_pro'] == j['gols_contra'] else 'D')) for j in reversed(ult_fora)) or '-'
+        mom_m = round(calcular_momentum(list(seq_m) if seq_m != '-' else []), 4)
+        mom_v = round(calcular_momentum(list(seq_v) if seq_v != '-' else []), 4)
+        risco_c = max(ctx_m['risco_soberba'], ctx_v['risco_soberba'])
+        probs = estimar_probabilidades(
+            mom_m=mom_m, mom_v=mom_v, atk_m=media_gm_c, def_v=media_gs_f,
+            h2h_taxa_m=h2h_prev['taxa_m_geral'], risco_copa=risco_c,
+            saldo_5_m=saldo_5_m, saldo_5_v=saldo_5_v,
+            h2h_aprov_m=h2h_prev['aproveitamento_m'],
+            h2h_peso_total=h2h_prev['peso_total_geral'],
+        )
+        return pd.Series({
+            'Time da Casa': m_alvo,
+            'Time Visitante': v_alvo,
+            'Placar': placar_alvo,
+            'Data': dt_alvo.strftime('%d/%m/%Y') if dt_alvo else str(jogo_h2h.get('data_raw', 'N/D')),
+            'Data_Datetime': dt_ts,
+            'Competicao': comp or 'Campeonato',
+            'Ano': int(ano),
+            'Fase_Formatada': str(jogo_h2h.get('fase', 'Fase Única')),
+            'Gols_Mandante': gm_alvo,
+            'Gols_Visitante': gv_alvo,
+            'Eh_Serie_B': 1 if comp == 'Brasileirão Série B' else 0,
+            'É_Clássico': 0,
+            'Media_GM_Casa': round(media_gm_c, 4),
+            'Media_GS_Casa': round(media_gs_c, 4),
+            'Media_GM_Fora': round(media_gm_f, 4),
+            'Media_GS_Fora': round(media_gs_f, 4),
+            'Forca_Atk_M': round(media_gm_c / 1.3, 4),
+            'Forca_Def_V': round(media_gs_f / 1.3, 4),
+            'Saldo_Ultimos_5_Casa_Mandante': saldo_5_m,
+            'Saldo_Ultimos_5_Fora_Visitante': saldo_5_v,
+            'Sequencia_5_Mandante': seq_m,
+            'Sequencia_5_Visitante': seq_v,
+            'Momentum_M': mom_m,
+            'Momentum_V': mom_v,
+            'Delta_Momentum': round(mom_m - mom_v, 4),
+            'Alerta_Copa': ctx_m['alerta_texto'] if ctx_m['alerta_texto'] != '-' else ctx_v['alerta_texto'],
+            'Risco_Soberba': risco_c,
+            'H2H_Vits_M_Casa': h2h_prev['vits_m_mando'],
+            'H2H_Derrotas_M_Casa': h2h_prev['vits_v_mando'],
+            'H2H_Vits_V_Fora': h2h_prev['vits_v_mando'],
+            'H2H_Derrotas_V_Fora': h2h_prev['vits_m_mando'],
+            'H2H_Empates_H2H': h2h_prev['empates_mando'],
+            'H2H_Taxa_Vits_M': round(h2h_prev['taxa_m_geral'], 4),
+            'H2H_Aproveitamento_M': round(h2h_prev['aproveitamento_m'], 4),
+            'H2H_Peso_Vits_M_Casa': h2h_prev['peso_vits_m_mando'],
+            'H2H_Peso_Derrotas_M_Casa': h2h_prev['peso_vits_v_mando'],
+            'H2H_Peso_Empates_H2H': h2h_prev['peso_empates_mando'],
+            'H2H_Peso_Total': h2h_prev['peso_total_geral'],
+            'H2H_Peso_Medio': h2h_prev['peso_medio_h2h'],
+            'Prob_Vit_M': probs['pct_m'],
+            'Prob_Emp': probs['pct_e'],
+            'Prob_Vit_V': probs['pct_v'],
+            'Favorito': probs['favorito'],
+            'Zebra': probs['zebra'],
+        })
+
     def obter_ultimos_jogos(self, time: str, local: str, data_limite: pd.Timestamp, limite: int = 5) -> list:
-        """Obtém os últimos jogos de um time (local='casa' ou 'fora') antes de data_limite em todas as competições."""
+        """Obtém os últimos jogos de um time (local='casa' ou 'fora') antes de data_limite em todas as competições e temporadas."""
+        if not self.h2h_carregado:
+            self.carregar_h2h_global()
+
+        t_canon = canonicalizar_nome_time(str(time))
+        dt_lim = pd.Timestamp(data_limite).to_pydatetime() if data_limite is not None and not pd.isna(data_limite) else None
+
+        # Busca ultrarrápida no índice histórico global (funciona para qualquer ano/época, mesmo sem cache_anos carregado)
+        lista_global = self.jogos_por_time.get(t_canon)
+        if lista_global and dt_lim is not None:
+            resultado = []
+            busca_casa = (local == 'casa')
+            for j in lista_global:
+                dt_j = j.get('data')
+                if dt_j is None or dt_j >= dt_lim:
+                    continue
+                if busca_casa and j.get('mandante') == t_canon:
+                    resultado.append({
+                        'data': pd.Timestamp(dt_j),
+                        'competicao': j.get('competicao', ''),
+                        'adversario': j.get('visitante', ''),
+                        'placar': j.get('placar', ''),
+                        'gols_pro': j.get('gols_m', 0),
+                        'gols_contra': j.get('gols_v', 0),
+                    })
+                elif not busca_casa and j.get('visitante') == t_canon:
+                    resultado.append({
+                        'data': pd.Timestamp(dt_j),
+                        'competicao': j.get('competicao', ''),
+                        'adversario': j.get('mandante', ''),
+                        'placar': j.get('placar', ''),
+                        'gols_pro': j.get('gols_v', 0),
+                        'gols_contra': j.get('gols_m', 0),
+                    })
+                if len(resultado) >= limite:
+                    break
+            return resultado
+
         jogos = []
-        # Buscar nos caches já carregados
+        # Fallback nos caches já carregados
         for ano, df in self.cache_anos.items():
             if 'Data_Datetime' not in df.columns:
                 continue
-            
+
             mask_data = df['Data_Datetime'] < data_limite
             if local == 'casa':
                 mask_time = df['Time da Casa'] == time
             else:
                 mask_time = df['Time Visitante'] == time
-                
+
             df_filtro = df[mask_data & mask_time].copy()
-            # Filtra jogos que ainda não ocorreram (placar sem números)
-            df_filtro = df_filtro[df_filtro['Placar'].astype(str).str.contains(r'\d', regex=True, na=False)]
-            
+            df_filtro = df_filtro[df_filtro['Placar'].apply(tem_placar_valido)]
+
             for _, r in df_filtro.iterrows():
                 jogos.append({
                     'data': r['Data_Datetime'],
@@ -1117,21 +1878,18 @@ class GerenciadorDados:
                     'gols_pro': r.get('Gols_Mandante', 0) if local == 'casa' else r.get('Gols_Visitante', 0),
                     'gols_contra': r.get('Gols_Visitante', 0) if local == 'casa' else r.get('Gols_Mandante', 0),
                 })
-        
+
         jogos.sort(key=lambda x: x['data'], reverse=True)
         return jogos[:limite]
 
     def obter_tabela_campeonato(self, competicao: str, ano: int, data_limite: pd.Timestamp) -> pd.DataFrame:
-        """Gera a tabela de classificação da competição até a data limite."""
-        if ano not in self.cache_anos:
+        """Gera a tabela de classificação da competição até a data limite (carregando sob demanda se for época histórica)."""
+        df = self._obter_df_competicao_ano(competicao, int(ano))
+        if df.empty or 'Data_Datetime' not in df.columns:
             return pd.DataFrame()
-            
-        df = self.cache_anos[ano]
-        if 'Data_Datetime' not in df.columns or 'Competicao' not in df.columns:
-            return pd.DataFrame()
-            
-        df_comp = df[(df['Competicao'] == competicao) & (df['Data_Datetime'] <= data_limite)].copy()
-        df_comp = df_comp[df_comp['Placar'].astype(str).str.contains(r'\d', regex=True, na=False)]
+
+        df_comp = df[df['Data_Datetime'] <= data_limite].copy()
+        df_comp = df_comp[df_comp['Placar'].apply(tem_placar_valido)]
         
         stats = {}
         for _, r in df_comp.iterrows():

@@ -229,5 +229,85 @@
         "FIORENTINA x JUVENTUS"
       ]
     }
+  ],
+  "1289": [
+    {
+      "id": "palpite_1289_1797082190_1",
+      "numero_concurso": 1289,
+      "nome": "fé",
+      "data_criacao": "12/12/2026 10:29",
+      "timestamp": 1797082190,
+      "palpites": {
+        "1": [
+          "1",
+          "X"
+        ],
+        "2": [
+          "1"
+        ],
+        "3": [
+          "1",
+          "X"
+        ],
+        "4": [
+          "2"
+        ],
+        "5": [
+          "1",
+          "X"
+        ],
+        "6": [
+          "1",
+          "X"
+        ],
+        "7": [
+          "1"
+        ],
+        "8": [
+          "X"
+        ],
+        "9": [
+          "1"
+        ],
+        "10": [
+          "1",
+          "X"
+        ],
+        "11": [
+          "1",
+          "2"
+        ],
+        "12": [
+          "1"
+        ],
+        "13": [
+          "2"
+        ],
+        "14": [
+          "1"
+        ]
+      },
+      "custo": 96.0,
+      "combinacoes": 64,
+      "secos": 8,
+      "duplos": 6,
+      "triplos": 0,
+      "times_resumo": [
+        "MANCHESTER CITY x CHELSEA",
+        "LIVERPOOL x LEEDS UNITED",
+        "VILLARREAL x RAYO VALLECANO",
+        "MALAGA x BARCELONA",
+        "COMO x BOLOGNA",
+        "LAZIO x ROMA",
+        "ARSENAL x BOURNEMOUTH",
+        "BRIGHTON x EVERTON",
+        "ATLETICO MADRID x VALENCIA CLUB",
+        "INTER DE MILAO x TORINO",
+        "CRYSTAL PALACE x MANCHESTER UNITED",
+        "LYON x OLYMP DE MARSELHA",
+        "NAPOLI x MILAN",
+        "REAL MADRID x OSASUNA"
+      ]
+    }
   ]
 }

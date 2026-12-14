@@ -46,6 +46,8 @@ from utils import (
     calcular_desespero,
     estimar_probabilidades,
     avaliar_features_ia,
+    calibrar_ia_confronto_h2h,
+    recomendar_palpite_loteca_ia,
 )
 
 from gerenciador_dados import GerenciadorDados

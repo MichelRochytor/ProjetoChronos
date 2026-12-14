@@ -12,7 +12,7 @@
     "ano_inicial": 1902,
     "url_inicial": "https://www.ogol.com.br/edicao/paulista-1902/34653/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-paulista-2026/209364/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:13:59.348403"
   },
   "carioca": {
@@ -23,7 +23,7 @@
     "ano_inicial": 1906,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-carioca-1906/38570/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-carioca-2026/203735/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:14:23.465231"
   },
   "mineiro": {
@@ -34,7 +34,7 @@
     "ano_inicial": 1915,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-mineiro-1915/23268/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-mineiro-2026/209315/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:14:23.403252"
   },
   "gaucho": {
@@ -45,7 +45,7 @@
     "ano_inicial": 1919,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-gaucho-1919/40315/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-gaucho-2026/209327/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:14:56.104082"
   },
   "goiano": {
@@ -56,7 +56,7 @@
     "ano_inicial": 1944,
     "url_inicial": "https://www.ogol.com.br/edicao/goiano-1944/26949/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-goiano-2026/209896/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:14:53.003409"
   },
   "capixaba": {
@@ -67,7 +67,7 @@
     "ano_inicial": 1918,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-capixaba-1918/40710/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-capixaba-2026/210101/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:15:32.119574"
   },
   "bahia": {
@@ -78,7 +78,7 @@
     "ano_inicial": 1905,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-baiano-1905/111995/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-baiano-2026/209293/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:15:41.214654"
   },
   "pernambucano": {
@@ -89,7 +89,7 @@
     "ano_inicial": 1915,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-pernambucano-1915/131645/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-pernambucano-2026/210257/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-06T23:08:30.611204"
   },
   "paranaense": {
@@ -100,7 +100,7 @@
     "ano_inicial": 1915,
     "url_inicial": "https://www.ogol.com.br/edicao/paranaense-1915/41236/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-paranaense-2026/209317/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-06T23:08:34.428553"
   },
   "catarinense": {
@@ -111,7 +111,7 @@
     "ano_inicial": 1924,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-catarinense-1924/38804/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-catarinense-2026/209359/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-06T23:08:52.050330"
   },
   "cearense": {
@@ -122,7 +122,7 @@
     "ano_inicial": 1915,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-cearense-1915/41729/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-cearense-2026/209357/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-06T23:08:55.045385"
   },
   "matogrossense": {
@@ -133,7 +133,7 @@
     "ano_inicial": 1945,
     "url_inicial": "https://www.ogol.com.br/edicao/mato-grosso-1945/46089/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-mato-grossense-2026/210057/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-06T23:08:55.956741"
   },
   "sulmatogrossense": {
@@ -144,7 +144,7 @@
     "ano_inicial": 1979,
     "url_inicial": "https://www.ogol.com.br/edicao/sul-mato-grossense-1979/45963/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-sul-mato-grossense-2026/209884/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:16:24.503414"
   },
   "paraibano": {
@@ -155,7 +155,7 @@
     "ano_inicial": 1913,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-paraibano-1913/41923/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-paraibano-2026/210106/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:16:31.889600"
   },
   "alagoano": {
@@ -166,7 +166,7 @@
     "ano_inicial": 1927,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-alagoano-1927/40152/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-alagoano-2026/209897/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:16:49.420801"
   },
   "sergipano": {
@@ -177,7 +177,7 @@
     "ano_inicial": 1918,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonto-sergipano-1918/46593/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-sergipano-2026/210122/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:16:56.859896"
   },
   "potiguar": {
@@ -188,7 +188,7 @@
     "ano_inicial": 1919,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-potiguar-1919/46821/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-potiguar-2026/209477/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:16:57.818560"
   },
   "maranhense": {
@@ -199,7 +199,7 @@
     "ano_inicial": 1918,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-maranhense-1918/127897/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-maranhense-2026/210046/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:05.137219"
   },
   "paraense": {
@@ -210,7 +210,7 @@
     "ano_inicial": 1908,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-paraense-1908/112528/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-paraense-2026/210124/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:12.520081"
   },
   "amazonense": {
@@ -221,7 +221,7 @@
     "ano_inicial": 1914,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-amazonense-1914/143390/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-amazonense-2026/210086/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:22.759333"
   },
   "brasiliense": {
@@ -232,7 +232,7 @@
     "ano_inicial": 1960,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-brasiliense-1960/47101/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-brasiliense-2026/209362/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:30.058037"
   },
   "piauiense": {
@@ -243,7 +243,7 @@
     "ano_inicial": 1916,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-piauiense-1916/135867/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-piauiense-2026/209812/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:37.494511"
   },
   "acreano": {
@@ -254,7 +254,7 @@
     "ano_inicial": 1919,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-acreano-1919/115700/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-acreano-2026/209769/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:38.449309"
   },
   "rondoniense": {
@@ -265,7 +265,7 @@
     "ano_inicial": 1945,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-rondoniense-1945/109536/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-rondoniense-2026/210837/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:45.766986"
   },
   "roraimense": {
@@ -276,7 +276,7 @@
     "ano_inicial": 1960,
     "url_inicial": "https://www.ogol.com.br/edicao/roraima-1960/46205/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-roraimense-2026/210613/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:17:53.145395"
   },
   "amapaense": {
@@ -287,7 +287,7 @@
     "ano_inicial": 1944,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-amapaense-1944/110037/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-amapaense-2026/210103/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:18:03.402144"
   },
   "tocantinense": {
@@ -298,7 +298,7 @@
     "ano_inicial": 1989,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-tocantinense-1989/112489/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/campeonato-tocantinense-2026/210612/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:18:10.688229"
   },
   "brasileiraoA": {
@@ -310,7 +310,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-nacional-de-clubes-1971/2477/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/brasileirao-serie-a-2026/210277/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:11:34.563485"
+    "ultima_atualizacao": "2026-12-12T08:57:18.516952"
   },
   "brasileiraoB": {
     "nome": "Brasileirão Série B",
@@ -321,7 +321,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-nacional-da-primeira-divisao-1971/14183/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/brasileirao-serie-b-2026/210278/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:11:34.517644"
+    "ultima_atualizacao": "2026-12-12T08:57:16.780842"
   },
   "brasileiraoC": {
     "nome": "Brasileirão Série C",
@@ -331,7 +331,7 @@
     "ano_inicial": 1981,
     "url_inicial": "https://www.ogol.com.br/edicao/campeonato-brasileiro-serie-c-1981/15745/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/brasileirao-serie-c-2026/210279/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-07T20:18:26.402505"
   },
   "brasileiraoD": {
@@ -342,8 +342,8 @@
     "ano_inicial": 2009,
     "url_inicial": "https://www.ogol.com.br/edicao/brasileirao-serie-d-2009/14068/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/brasileirao-serie-d-2026/212952/calendario",
-    "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:11:34.542629"
+    "ativo": false,
+    "ultima_atualizacao": "2026-11-25T14:27:45.133386"
   },
   "copadobrasil": {
     "nome": "Copa do Brasil",
@@ -353,8 +353,8 @@
     "ano_inicial": 1989,
     "url_inicial": "https://www.ogol.com.br/edicao/copa-do-brasil-1989/4374/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/copa-do-brasil-2026/212381/calendario",
-    "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:11:55.796090"
+    "ativo": false,
+    "ultima_atualizacao": "2026-12-12T08:56:30.933914"
   },
   "libertadores": {
     "nome": "Copa Libertadores",
@@ -364,8 +364,8 @@
     "ano_inicial": 1960,
     "url_inicial": "https://www.ogol.com.br/edicao/copa-libertadores-1960/11986/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/copa-libertadores-2026/210893/calendario",
-    "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:11:55.883645"
+    "ativo": false,
+    "ultima_atualizacao": "2026-12-12T08:56:30.372602"
   },
   "sudamericana": {
     "nome": "Copa Sudamericana",
@@ -375,7 +375,7 @@
     "ano_inicial": 2002,
     "url_inicial": "https://www.ogol.com.br/edicao/copa-sudamericana-2002/12394/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/copa-sudamericana-2026/210894/calendario",
-    "ativo": true,
+    "ativo": false,
     "ultima_atualizacao": "2026-11-25T14:30:33.716595"
   },
   "championsleague": {
@@ -387,7 +387,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/european-cup-1955-56/660/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/uefa-champions-league-2026-27/219094/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:11:55.878540"
+    "ultima_atualizacao": "2026-12-13T11:29:54.720196"
   },
   "premierleague": {
     "nome": "Premier League",
@@ -398,7 +398,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/division-one-1888-89/813/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/premier-league-2026-27/219695/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:12:16.987842"
+    "ultima_atualizacao": "2026-12-13T11:30:25.972948"
   },
   "laliga": {
     "nome": "Campeonato Espanhol",
@@ -409,7 +409,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/la-liga-1928-1929/2107/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/laliga-ea-sports-2026-27/219487/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:12:17.012973"
+    "ultima_atualizacao": "2026-12-13T11:30:33.424342"
   },
   "europaleague": {
     "nome": "UEFA Europa League",
@@ -420,7 +420,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/uefa-cup-1971-72/1712/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/uefa-europa-league-2026-27/219039/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:12:17.021212"
+    "ultima_atualizacao": "2026-12-13T11:30:05.677036"
   },
   "serieA": {
     "nome": "Campeonato Italiano Serie A",
@@ -431,7 +431,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/liga-italiana-1897-98/26217/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/serie-a-2026-27/219486/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:12:38.727124"
+    "ultima_atualizacao": "2026-12-13T11:30:28.426812"
   },
   "ligue1": {
     "nome": "Campeonato Francês Ligue 1",
@@ -442,6 +442,6 @@
     "url_inicial": "https://www.ogol.com.br/edicao/ligue-1-1932-33/23132/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/ligue-1-mcdonald-s-2026-27/219588/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-13T14:12:38.713433"
+    "ultima_atualizacao": "2026-12-13T11:30:43.392751"
   }
 }

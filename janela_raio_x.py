@@ -10,7 +10,12 @@ import pandas as pd # type: ignore
 
 from config import THEME, FONTS, CORES_COMPETICAO
 from barra_h2h import BarraH2HVisual
-from utils import canonicalizar_nome_time, avaliar_features_ia
+from utils import (
+    canonicalizar_nome_time,
+    avaliar_features_ia,
+    calibrar_ia_confronto_h2h,
+    recomendar_palpite_loteca_ia,
+)
 
 
 class JanelaRaioXJogo(tk.Toplevel):
@@ -22,27 +27,52 @@ class JanelaRaioXJogo(tk.Toplevel):
     - Diagnóstico de IA com comparativo de todas as features, pontuações e alertas táticos
     """
 
-    def __init__(self, parent, jogo: pd.Series, gerenciador):
+    def __init__(self, parent, jogo: pd.Series, gerenciador, modo_historico: bool = False):
         super().__init__(parent)
         self.gerenciador = gerenciador
         self.jogo = jogo
+        self.modo_historico = modo_historico
 
         m = str(jogo.get('Time da Casa', 'Mandante')).strip()
         v = str(jogo.get('Time Visitante', 'Visitante')).strip()
         placar = str(jogo.get('Placar', '?-?')).strip()
         fase = str(jogo.get('Fase_Formatada', '')).strip()
         comp = str(jogo.get('Competicao', 'Campeonato')).strip()
+        dt_txt = str(jogo.get('Data', 'N/D')).strip()
 
-        self.title(f"⚡ Raio-X Esportivo │ {m} x {v} ({comp})")
+        data_jogo = jogo.get('Data_Datetime')
+        self.ctx_m_atual = self.gerenciador.obter_contexto_copa(m, data_jogo)
+        self.ctx_v_atual = self.gerenciador.obter_contexto_copa(v, data_jogo)
+        self.h2h_ate_jogo = self.gerenciador.obter_h2h_completo(m, v, data_limite=data_jogo)
+        self.calibracao_ia = calibrar_ia_confronto_h2h(
+            self.jogo, self.h2h_ate_jogo, ctx_m=self.ctx_m_atual, ctx_v=self.ctx_v_atual
+        )
+
+        if self.modo_historico:
+            self.title(f"🕰️ Raio-X da Época ({dt_txt}) │ {m} {placar} {v} ({comp})")
+        else:
+            self.title(f"⚡ Raio-X Esportivo │ {m} x {v} ({comp})")
         self.geometry('1140x830')
         self.minsize(960, 680)
         self.configure(bg=THEME['bg_main'])
+        self.bind('<Escape>', lambda e: self.destroy())
 
-        # Centralizar sobre a janela pai se possível
+        # Se aberto a partir de outro Raio-X (H2H histórico), mantém empilhado por cima
+        if self.modo_historico or isinstance(parent, JanelaRaioXJogo):
+            try:
+                self.transient(parent)
+            except Exception:
+                pass
+
+        # Centralizar (ou deslocar levemente por cima da janela pai)
         self._centralizar_janela(parent)
 
         self._build_header(m, v, placar, fase, comp)
         self._build_tabs(m, v)
+
+        if self.modo_historico:
+            self.lift()
+            self.focus_force()
 
     def _centralizar_janela(self, parent):
         try:
@@ -53,8 +83,14 @@ class JanelaRaioXJogo(tk.Toplevel):
             py = parent.winfo_rooty()
             w = 1140
             h = 830
-            x = px + max(0, (pw - w) // 2)
-            y = py + max(0, (ph - h) // 2)
+            if self.modo_historico or isinstance(parent, JanelaRaioXJogo):
+                sw = self.winfo_screenwidth()
+                sh = self.winfo_screenheight()
+                x = min(max(0, sw - w), px + 28)
+                y = min(max(0, sh - h), py + 28)
+            else:
+                x = px + max(0, (pw - w) // 2)
+                y = py + max(0, (ph - h) // 2)
             self.geometry(f"{w}x{h}+{x}+{y}")
         except Exception:
             pass
@@ -74,6 +110,13 @@ class JanelaRaioXJogo(tk.Toplevel):
         )
         badge_comp.pack(side='left', padx=(0, 10))
 
+        if self.modo_historico:
+            tk.Label(
+                sub_hdr,
+                text=f"  🕰️ RAIO-X DA ÉPOCA ({self.jogo.get('Data', 'N/D')})  ",
+                bg=THEME['accent_amber'], fg='#080c14', font=FONTS['badge']
+            ).pack(side='left', padx=(0, 10))
+
         info_txt = f"{fase}   •   Data: {self.jogo.get('Data', 'N/D')}"
         if self.jogo.get('É_Clássico', 0) == 1:
             info_txt += "   •   ⚡ CLÁSSICO REGIONAL"
@@ -81,6 +124,25 @@ class JanelaRaioXJogo(tk.Toplevel):
             sub_hdr, text=info_txt,
             fg=THEME['text_secondary'], bg=THEME['bg_header'], font=FONTS['subtitle']
         ).pack(side='left')
+
+        cal = self.calibracao_ia
+        if cal.get('tem_historico'):
+            ac_aj = cal['acertos_ajustada']
+            tot_p = cal['total_passado']
+            tx_aj = cal['taxa_ajustada']
+            ac_dp = cal['acertos_duplo']
+            cor_bg_ac = '#064e3b' if tx_aj >= 0.80 else THEME['bg_subtle']
+            cor_fg_ac = '#34d399' if tx_aj >= 0.80 else THEME['accent_blue']
+            txt_ac = f"  🎯 IA no Confronto Passado: {ac_aj}/{tot_p} acertos ({tx_aj:.0%})  •  Duplo: {ac_dp}/{tot_p}  "
+        else:
+            cor_bg_ac = THEME['bg_subtle']
+            cor_fg_ac = THEME['text_secondary']
+            txt_ac = "  🎯 Confronto Inédito (0 H2H anteriores)  "
+
+        tk.Label(
+            sub_hdr, text=txt_ac,
+            bg=cor_bg_ac, fg=cor_fg_ac, font=FONTS['badge'], pady=2
+        ).pack(side='right')
 
         # Placar grande
         scoreboard = tk.Frame(hdr, bg=THEME['bg_header'], pady=8)
@@ -207,26 +269,33 @@ class JanelaRaioXJogo(tk.Toplevel):
         vsb.pack(side='right', fill='y')
 
         for time_nome, _ in [(m, 'mandante'), (v, 'visitante')]:
-            jogos = self.gerenciador.timeline_copas_por_time.get(time_nome, [])
+            t_canon = canonicalizar_nome_time(time_nome)
+            jogos = self.gerenciador.timeline_copas_por_time.get(t_canon) or self.gerenciador.timeline_copas_por_time.get(time_nome, [])
             jogos_proximos = [j for j in jogos if data_jogo and abs((j['data'] - data_jogo).days) <= 90]
             for j in sorted(jogos_proximos, key=lambda x: x['data'], reverse=True)[:8]:
                 dt_str = j['data'].strftime('%d/%m/%Y') if j['data'] else '-'
-                vals = (time_nome, dt_str, j['competicao'], j['fase'], j['local'], j['adversario'], j['placar'], j['resultado'])
-                tree.insert('', 'end', values=vals, tags=(j['resultado'],))
+                eh_futuro_epoca = bool(self.modo_historico and data_jogo and j.get('data') and j['data'] > data_jogo)
+                placar_exib = 'Agendado' if eh_futuro_epoca else j['placar']
+                res_exib = '-' if eh_futuro_epoca else j['resultado']
+                vals = (time_nome, dt_str, j['competicao'], j['fase'], j['local'], j['adversario'], placar_exib, res_exib)
+                tree.insert('', 'end', values=vals, tags=(res_exib,))
 
         tree.tag_configure('V', foreground=THEME['win'])
         tree.tag_configure('E', foreground=THEME['draw'])
         tree.tag_configure('D', foreground=THEME['loss'])
 
-    # ── TAB 2: RAIO-X & FORÇA (INSPEÇÃO MANUAL DAS 42 FEATURES) ──────────────
+    # ── TAB 2: RAIO-X & FORÇA (INSPEÇÃO MANUAL DAS 42 FEATURES AJUSTADAS) ────
     def _render_tab_metricas(self, parent, m: str, v: str):
-        data_jogo = self.jogo.get('Data_Datetime')
-        ctx_m = self.gerenciador.obter_contexto_copa(m, data_jogo)
-        ctx_v = self.gerenciador.obter_contexto_copa(v, data_jogo)
-        h2h_info = self.gerenciador.obter_h2h_completo(m, v, data_limite=data_jogo)
-        aval = avaliar_features_ia(self.jogo, ctx_m=ctx_m, ctx_v=ctx_v, h2h=h2h_info)
+        aval = avaliar_features_ia(
+            self.jogo,
+            ctx_m=self.ctx_m_atual,
+            ctx_v=self.ctx_v_atual,
+            h2h=self.h2h_ate_jogo,
+            calibracao_h2h=self.calibracao_ia,
+        )
         features_ia = aval['features']
         categorias = aval.get('categorias', [])
+        cal = self.calibracao_ia
 
         sec = tk.Frame(parent, bg=THEME['bg_card'])
         sec.pack(fill='both', expand=True)
@@ -235,9 +304,17 @@ class JanelaRaioXJogo(tk.Toplevel):
         top_bar = tk.Frame(sec, bg=THEME['bg_subtle'], pady=8, padx=12, highlightbackground=THEME['border'], highlightthickness=1)
         top_bar.pack(fill='x', pady=(0, 8))
 
+        if cal.get('tem_historico'):
+            tit_m = (
+                f"📋 {len(features_ia)} FEATURES AJUSTADAS P/ O CONFRONTO "
+                f"(ACERTOS IA NO PASSADO: {cal['acertos_ajustada']}/{cal['total_passado']} • {cal['taxa_ajustada']:.0%})"
+            )
+        else:
+            tit_m = f"📋 INSPEÇÃO MANUAL — TODAS AS {len(features_ia)} FEATURES USADAS (7 CATEGORIAS)"
+
         tk.Label(
             top_bar,
-            text=f"📋 INSPEÇÃO MANUAL — TODAS AS {len(features_ia)} FEATURES USADAS (7 CATEGORIAS)",
+            text=tit_m,
             font=FONTS['header'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']
         ).pack(side='left')
 
@@ -449,9 +526,13 @@ class JanelaRaioXJogo(tk.Toplevel):
             tree.heading(c, text=n)
             tree.column(c, width=w, anchor=a)
             
+        alvos_destaque = {
+            canonicalizar_nome_time(str(self.jogo.get('Time da Casa', ''))),
+            canonicalizar_nome_time(str(self.jogo.get('Time Visitante', ''))),
+        }
         for _, r in df_tab.iterrows():
             vals = (r['Pos'], r['Time'], r['P'], r['J'], r['V'], r['E'], r['D'], r['GP'], r['GC'], r['SG'])
-            tag = 'destaque' if r['Time'] in (self.jogo.get('Time da Casa'), self.jogo.get('Time Visitante')) else ''
+            tag = 'destaque' if canonicalizar_nome_time(str(r['Time'])) in alvos_destaque else ''
             tree.insert('', 'end', values=vals, tags=(tag,))
             
         tree.tag_configure('destaque', background=THEME['bg_subtle'], foreground=THEME['accent_blue'])
@@ -463,7 +544,13 @@ class JanelaRaioXJogo(tk.Toplevel):
 
     # ── TAB 3: H2H CONFRONTO DIRETO ───────────────────────────────────────────
     def _render_tab_h2h(self, parent, m: str, v: str):
-        h2h_geral = self.gerenciador.obter_h2h_completo(m, v)
+        dt_jogo_atual = self.jogo.get('Data_Datetime')
+        dt_limite_h2h = (
+            dt_jogo_atual
+            if (self.modo_historico and dt_jogo_atual is not None and not pd.isna(dt_jogo_atual))
+            else None
+        )
+        h2h_geral = self.gerenciador.obter_h2h_completo(m, v, data_limite=dt_limite_h2h)
         tot_geral = h2h_geral['total_geral']
 
         # Top Frame com Título e Filtro de Competição
@@ -473,9 +560,14 @@ class JanelaRaioXJogo(tk.Toplevel):
         top_left = tk.Frame(top, bg=THEME['bg_card'])
         top_left.pack(side='left', fill='x', expand=True)
 
+        tit_h2h = (
+            f"Retrospecto Mútuo até a Época: {tot_geral} confrontos anteriores"
+            if dt_limite_h2h is not None
+            else f"Histórico Geral Mútuo: {tot_geral} confrontos registrados"
+        )
         lbl_tot = tk.Label(
             top_left,
-            text=f"Histórico Geral Mútuo: {tot_geral} confrontos registrados",
+            text=tit_h2h,
             font=FONTS['header'], fg=THEME['text_primary'], bg=THEME['bg_card']
         )
         lbl_tot.pack(anchor='w')
@@ -514,12 +606,15 @@ class JanelaRaioXJogo(tk.Toplevel):
         )
         cb_comp_filtro.pack(anchor='e', pady=(2, 0))
 
-        # Barra H2H
+        # Barra H2H (proporções ponderadas pelo sistema de peso contextual)
         barra = BarraH2HVisual(
             parent,
             v_m=h2h_geral['vits_m_geral'],
             emp=h2h_geral['empates_geral'],
             v_v=h2h_geral['vits_v_geral'],
+            peso_m=h2h_geral.get('peso_vits_m_geral'),
+            peso_e=h2h_geral.get('peso_empates_geral'),
+            peso_v=h2h_geral.get('peso_vits_v_geral'),
             altura=32
         )
         barra.pack(fill='x', pady=6)
@@ -537,22 +632,39 @@ class JanelaRaioXJogo(tk.Toplevel):
         lbl_leg_v = tk.Label(legenda, text="", fg=THEME['loss'], bg=THEME['bg_card'], font=FONTS['body_b'])
         lbl_leg_v.pack(side='left', padx=14)
 
-        # Resumo com Mando de Campo
+        # Resumo com Mando de Campo + Precisão Histórica da IA Ajustada no Confronto
         box_mando = tk.Frame(parent, bg=THEME['bg_subtle'], padx=10, pady=6)
         box_mando.pack(fill='x', pady=(0, 8))
         lbl_mando = tk.Label(box_mando, text="", font=FONTS['body'], fg=THEME['text_secondary'], bg=THEME['bg_subtle'])
         lbl_mando.pack(anchor='w')
 
-        # Título da Tabela
-        lbl_tbl_tit = tk.Label(parent, text="", font=FONTS['header'], fg=THEME['text_secondary'], bg=THEME['bg_card'])
-        lbl_tbl_tit.pack(anchor='w', pady=(2, 4))
+        cal_h2h = self.calibracao_ia
+        if cal_h2h.get('tem_historico'):
+            txt_cal_h2h = (
+                f"🧠 Desempenho da IA nos {cal_h2h['total_passado']} confrontos anteriores à partida:  "
+                f"Features Ajustadas acertaram {cal_h2h['acertos_ajustada']}/{cal_h2h['total_passado']} ({cal_h2h['taxa_ajustada']:.1%}) no seco  •  "
+                f"Duplo: {cal_h2h['acertos_duplo']}/{cal_h2h['total_passado']} ({cal_h2h['taxa_duplo']:.1%})  •  "
+                f"IA Base s/ ajuste: {cal_h2h['acertos_base']}/{cal_h2h['total_passado']} ({cal_h2h['taxa_base']:.1%})"
+            )
+            tk.Label(
+                box_mando, text=txt_cal_h2h, font=FONTS['badge'],
+                fg=THEME['win'] if cal_h2h['taxa_ajustada'] >= 0.80 else THEME['accent_blue'],
+                bg=THEME['bg_subtle']
+            ).pack(anchor='w', pady=(2, 0))
+
+        # Barra de Título da Tabela + Ação de Abrir Raio-X da Época
+        bar_tbl_hdr = tk.Frame(parent, bg=THEME['bg_card'])
+        bar_tbl_hdr.pack(fill='x', pady=(2, 4))
+
+        lbl_tbl_tit = tk.Label(bar_tbl_hdr, text="", font=FONTS['header'], fg=THEME['text_secondary'], bg=THEME['bg_card'])
+        lbl_tbl_tit.pack(side='left')
 
         # Tabela de Confrontos com Scrollbar
         tbl_frame = tk.Frame(parent, bg=THEME['bg_card'])
         tbl_frame.pack(fill='both', expand=True)
 
         cols = ('Data', 'Competição', 'Fase', 'Mandante', 'Placar', 'Visitante')
-        t = ttk.Treeview(tbl_frame, columns=cols, show='headings', height=8)
+        t = ttk.Treeview(tbl_frame, columns=cols, show='headings', height=8, selectmode='browse')
 
         t.heading('Data', text='Data')
         t.column('Data', width=95, anchor='center')
@@ -576,17 +688,70 @@ class JanelaRaioXJogo(tk.Toplevel):
         t.pack(side='left', fill='both', expand=True)
         vsb.pack(side='right', fill='y')
 
+        dica_h2h = tk.Label(
+            parent,
+            text="💡 Duplo clique em qualquer partida acima (ou Enter) para abrir o Raio-X Esportivo daquela época por cima.",
+            font=FONTS['subtitle'], fg=THEME['accent_blue'], bg=THEME['bg_card'], anchor='w'
+        )
+        dica_h2h.pack(fill='x', pady=(4, 0))
+
         m_canon = canonicalizar_nome_time(m)
+        mapa_jogos_h2h = {}
+
+        def _abrir_raio_x_epoca(_=None):
+            sel = t.selection()
+            if not sel:
+                messagebox.showinfo(
+                    "Selecione um Confronto",
+                    "Selecione uma partida na tabela de Confronto Direto (ou dê duplo clique nela) para abrir o Raio-X da época.",
+                    parent=self
+                )
+                return
+            jogo_h2h = mapa_jogos_h2h.get(sel[0])
+            if not jogo_h2h:
+                return
+
+            try:
+                self.config(cursor='watch')
+                self.update_idletasks()
+                serie_epoca = self.gerenciador.obter_jogo_historico_completo(jogo_h2h)
+            except Exception as err:
+                messagebox.showerror("Erro ao Abrir Raio-X da Época", str(err), parent=self)
+                return
+            finally:
+                try:
+                    self.config(cursor='')
+                except Exception:
+                    pass
+
+            JanelaRaioXJogo(self, serie_epoca, self.gerenciador, modo_historico=True)
+
+        btn_abrir_epoca = tk.Button(
+            bar_tbl_hdr,
+            text="🕰️ Abrir Raio-X da Época",
+            command=_abrir_raio_x_epoca,
+            bg=THEME['accent_indigo'], fg='#ffffff', font=FONTS['badge'],
+            relief='flat', padx=10, pady=3, cursor='hand2', activebackground='#4f46e5'
+        )
+        btn_abrir_epoca.pack(side='right')
+
+        t.bind('<Double-1>', _abrir_raio_x_epoca)
+        t.bind('<Return>', _abrir_raio_x_epoca)
 
         def _atualizar_visual(comp_sel: str):
-            dados = self.gerenciador.obter_h2h_completo(m, v, competicao=comp_sel)
+            dados = self.gerenciador.obter_h2h_completo(m, v, data_limite=dt_limite_h2h, competicao=comp_sel)
             tot = dados['total_geral']
             vm = dados['vits_m_geral']
             vv = dados['vits_v_geral']
             emp = dados['empates_geral']
 
-            # Atualiza barra
-            barra.atualizar(vm, emp, vv)
+            # Atualiza barra com pesos contextuais H2H
+            barra.atualizar(
+                vm, emp, vv,
+                peso_m=dados.get('peso_vits_m_geral'),
+                peso_e=dados.get('peso_empates_geral'),
+                peso_v=dados.get('peso_vits_v_geral'),
+            )
 
             # Atualiza legendas
             lbl_leg_m.config(text=f"■ Vitórias {m}: {vm} ({dados['gols_m_geral']} gols)")
@@ -595,13 +760,16 @@ class JanelaRaioXJogo(tk.Toplevel):
 
             # Atualiza texto do mando
             if dados['total_mando'] > 0:
-                box_mando.pack(fill='x', pady=(0, 8), before=lbl_tbl_tit)
+                box_mando.pack(fill='x', pady=(0, 8), before=bar_tbl_hdr)
                 txt_mando = (
                     f"🏟️ No mando de {m}: {dados['total_mando']} jogos  •  "
                     f"{dados['vits_m_mando']} vitórias ({dados['taxa_m_mando']:.0%}), "
                     f"{dados['empates_mando']} empates, {dados['vits_v_mando']} vitórias de {v}"
                 )
                 lbl_mando.config(text=txt_mando)
+            elif cal_h2h.get('tem_historico'):
+                box_mando.pack(fill='x', pady=(0, 8), before=bar_tbl_hdr)
+                lbl_mando.config(text=f"🏟️ Sem jogos registrados no mando exato de {m} para o filtro atual.")
             else:
                 box_mando.pack_forget()
 
@@ -611,7 +779,8 @@ class JanelaRaioXJogo(tk.Toplevel):
 
             # Popula Treeview com TODOS os jogos do confronto (sem truncamento)
             t.delete(*t.get_children())
-            for j in dados['jogos']:
+            mapa_jogos_h2h.clear()
+            for idx_row, j in enumerate(dados['jogos']):
                 dt_s = j['data'].strftime('%d/%m/%Y') if j.get('data') else '-'
                 gm = j.get('gols_m', 0)
                 gv = j.get('gols_v', 0)
@@ -626,22 +795,28 @@ class JanelaRaioXJogo(tk.Toplevel):
                 else:
                     tag = 'vit_v'
 
-                t.insert('', 'end', values=(
+                iid_row = f"h2h_{idx_row}"
+                mapa_jogos_h2h[iid_row] = j
+                t.insert('', 'end', iid=iid_row, values=(
                     dt_s, j.get('competicao', '-'), j.get('fase', '-'),
                     j.get('mandante', '-'), j.get('placar', '-'), j.get('visitante', '-')
                 ), tags=(tag,))
+            if dados['jogos']:
+                t.selection_set('h2h_0')
 
         cb_comp_filtro.bind('<<ComboboxSelected>>', lambda e: _atualizar_visual(var_comp_filtro.get()))
         _atualizar_visual('Todas as Competições')
 
-    # ── TAB 4: IA & DIAGNÓSTICO TÁTICO (TODAS AS 42 FEATURES) ────────────────
+    # ── TAB 4: IA & DIAGNÓSTICO TÁTICO (42 FEATURES AJUSTADAS P/ O CONFRONTO) ─
     def _render_tab_ia(self, parent, m: str, v: str):
-        data_jogo = self.jogo.get('Data_Datetime')
-        ctx_m = self.gerenciador.obter_contexto_copa(m, data_jogo)
-        ctx_v = self.gerenciador.obter_contexto_copa(v, data_jogo)
-        h2h_info = self.gerenciador.obter_h2h_completo(m, v, data_limite=data_jogo)
-
-        aval = avaliar_features_ia(self.jogo, ctx_m=ctx_m, ctx_v=ctx_v, h2h=h2h_info)
+        cal = self.calibracao_ia
+        aval = avaliar_features_ia(
+            self.jogo,
+            ctx_m=self.ctx_m_atual,
+            ctx_v=self.ctx_v_atual,
+            h2h=self.h2h_ate_jogo,
+            calibracao_h2h=cal,
+        )
         features_ia = aval['features']
         categorias = aval.get('categorias', [])
         resumo_cats = {r['categoria']: r for r in aval.get('resumo_categorias', [])}
@@ -659,19 +834,33 @@ class JanelaRaioXJogo(tk.Toplevel):
         des_v = float(self.jogo.get('Desespero_Visitante', 0) or 0)
         soberba = float(self.jogo.get('Risco_Soberba', 0) or 0)
         alerta_copa = str(self.jogo.get('Alerta_Copa', '-') or '-')
-        prob_m = float(self.jogo.get('Prob_Vit_M', 0.44) or 0.44)
-        prob_e = float(self.jogo.get('Prob_Emp', 0.28) or 0.28)
-        prob_v = float(self.jogo.get('Prob_Vit_V', 0.28) or 0.28)
-        favorito = str(self.jogo.get('Favorito', 'Equilibrado') or 'Equilibrado')
-        zebra = str(self.jogo.get('Zebra', 'Normal') or 'Normal')
 
-        # ── 1. Painel Superior: Probabilidades & Placar Geral de Features ──
+        if cal.get('tem_historico'):
+            prob_m = float(cal['pct_m'])
+            prob_e = float(cal['pct_e'])
+            prob_v = float(cal['pct_v'])
+            favorito = str(cal['favorito'])
+            zebra = str(cal['zebra'])
+        else:
+            prob_m = float(self.jogo.get('Prob_Vit_M', 0.44) or 0.44)
+            prob_e = float(self.jogo.get('Prob_Emp', 0.28) or 0.28)
+            prob_v = float(self.jogo.get('Prob_Vit_V', 0.28) or 0.28)
+            favorito = str(self.jogo.get('Favorito', 'Equilibrado') or 'Equilibrado')
+            zebra = str(self.jogo.get('Zebra', 'Normal') or 'Normal')
+
+        # ── 1. Painel Superior: Probabilidades Ajustadas, Acertos no Passado & Placar Geral ──
         box_probs = tk.Frame(parent, bg=THEME['bg_subtle'], padx=14, pady=6, highlightbackground=THEME['border'], highlightthickness=1)
         box_probs.pack(fill='x', pady=(0, 6))
 
+        tit_painel_ia = (
+            f"PROBABILIDADES CALIBRADAS & {total_features} FEATURES AJUSTADAS P/ ESTE CONFRONTO "
+            f"(ACERTOU {cal['acertos_ajustada']} DE {cal['total_passado']} JOGOS PASSADOS • {cal['taxa_ajustada']:.1%}):"
+            if cal.get('tem_historico')
+            else f"PROBABILIDADES ESTIMADAS & PONTUAÇÃO CONSOLIDADA DA IA ({total_features} FEATURES EM 7 CATEGORIAS):"
+        )
         tk.Label(
             box_probs,
-            text=f"PROBABILIDADES ESTIMADAS & PONTUAÇÃO CONSOLIDADA DA IA ({total_features} FEATURES EM 7 CATEGORIAS):",
+            text=tit_painel_ia,
             font=FONTS['card_lbl'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']
         ).pack(anchor='w')
 
@@ -682,7 +871,7 @@ class JanelaRaioXJogo(tk.Toplevel):
         col_m.pack(side='left', expand=True, fill='x')
         tk.Label(col_m, text=f"🏠 {m}", font=FONTS['body_b'], fg=THEME['win'], bg=THEME['bg_subtle']).pack()
         tk.Label(col_m, text=f"{prob_m:.1%}", font=FONTS['card_kpi'], fg=THEME['win'], bg=THEME['bg_subtle']).pack()
-        tk.Label(col_m, text=f"Score IA: {total_pts_m:.2f} pts ({vits_feat_m}V)", font=FONTS['badge'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']).pack()
+        tk.Label(col_m, text=f"Score Ajust.: {total_pts_m:.2f} pts ({vits_feat_m}V)", font=FONTS['badge'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']).pack()
 
         col_e = tk.Frame(barra_prob, bg=THEME['bg_subtle'])
         col_e.pack(side='left', expand=True, fill='x')
@@ -694,15 +883,34 @@ class JanelaRaioXJogo(tk.Toplevel):
         col_v.pack(side='left', expand=True, fill='x')
         tk.Label(col_v, text=f"✈️ {v}", font=FONTS['body_b'], fg=THEME['loss'], bg=THEME['bg_subtle']).pack()
         tk.Label(col_v, text=f"{prob_v:.1%}", font=FONTS['card_kpi'], fg=THEME['loss'], bg=THEME['bg_subtle']).pack()
-        tk.Label(col_v, text=f"Score IA: {total_pts_v:.2f} pts ({vits_feat_v}V)", font=FONTS['badge'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']).pack()
+        tk.Label(col_v, text=f"Score Ajust.: {total_pts_v:.2f} pts ({vits_feat_v}V)", font=FONTS['badge'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']).pack()
 
         col_saldo = tk.Frame(barra_prob, bg=THEME['bg_subtle'])
         col_saldo.pack(side='left', expand=True, fill='x')
         cor_saldo = THEME['win'] if diff_total > 0.5 else (THEME['loss'] if diff_total < -0.5 else THEME['draw'])
         lider_nome = m[:14] if diff_total > 0.5 else (v[:14] if diff_total < -0.5 else "Equilíbrio")
-        tk.Label(col_saldo, text="⚖️ Saldo Comparativo", font=FONTS['body_b'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']).pack()
+        tk.Label(col_saldo, text="⚖️ Saldo Ajustado", font=FONTS['body_b'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']).pack()
         tk.Label(col_saldo, text=f"{diff_total:+.2f} pts", font=FONTS['card_kpi'], fg=cor_saldo, bg=THEME['bg_subtle']).pack()
         tk.Label(col_saldo, text=f"Vantagem: {lider_nome}", font=FONTS['badge'], fg=cor_saldo, bg=THEME['bg_subtle']).pack()
+
+        col_acertos = tk.Frame(barra_prob, bg=THEME['bg_subtle'])
+        col_acertos.pack(side='left', expand=True, fill='x')
+        if cal.get('tem_historico'):
+            ac_aj = cal['acertos_ajustada']
+            tot_p = cal['total_passado']
+            tx_aj = cal['taxa_ajustada']
+            cor_ac = THEME['win'] if tx_aj >= 0.80 else THEME['accent_blue']
+            kpi_ac_txt = f"{ac_aj}/{tot_p} ({tx_aj:.0%})"
+            sub_ac_txt = f"Duplo: {cal['acertos_duplo']}/{tot_p} • Base: {cal['acertos_base']}/{tot_p}"
+        else:
+            cor_ac = THEME['text_muted']
+            kpi_ac_txt = "0 / 0"
+            sub_ac_txt = "Sem confronto anterior"
+        tk.Label(col_acertos, text="🎯 Acertos IA Passado", font=FONTS['body_b'], fg=THEME['accent_purple'], bg=THEME['bg_subtle']).pack()
+        tk.Label(col_acertos, text=kpi_ac_txt, font=FONTS['card_kpi'], fg=cor_ac, bg=THEME['bg_subtle']).pack()
+        tk.Label(col_acertos, text=sub_ac_txt, font=FONTS['badge'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']).pack()
+
+        rec_ia = recomendar_palpite_loteca_ia(prob_m, prob_e, prob_v, m_nome=m, v_nome=v, risco_soberba=soberba)
 
         sub_prob = tk.Frame(box_probs, bg=THEME['bg_subtle'], pady=1)
         sub_prob.pack(fill='x')
@@ -716,12 +924,25 @@ class JanelaRaioXJogo(tk.Toplevel):
             font=FONTS['body_b'], fg=THEME['text_primary'], bg=THEME['bg_subtle']
         ).pack(anchor='w')
 
+        cor_palp_bg = '#0c261e' if not rec_ia['quer_duplo'] else '#16233b'
+        cor_palp_fg = '#34d399' if not rec_ia['quer_duplo'] else THEME['accent_amber']
+        box_palpite_ia = tk.Frame(
+            box_probs, bg=cor_palp_bg, padx=10, pady=4,
+            highlightbackground=cor_palp_fg, highlightthickness=1
+        )
+        box_palpite_ia.pack(fill='x', pady=(4, 1))
+        tk.Label(
+            box_palpite_ia,
+            text=f"{rec_ia['resumo_curto']}   │   {rec_ia['complemento']}",
+            font=FONTS['body_b'], fg=cor_palp_fg, bg=cor_palp_bg, anchor='w'
+        ).pack(fill='x')
+
         # ── 2. Cabeçalho e Filtros da Tabela de 42 Features ───────────────
         hdr_feat = tk.Frame(parent, bg=THEME['bg_card'])
         hdr_feat.pack(fill='x', pady=(0, 4))
         tk.Label(
             hdr_feat,
-            text=f"📊 RAIO-X MANUAL DE TODAS AS {total_features} FEATURES USADAS PELA IA:",
+            text=f"📊 RAIO-X DAS {total_features} FEATURES AJUSTADAS P/ O CONFRONTO {m.upper()} x {v.upper()}:",
             font=FONTS['header'], fg=THEME['accent_blue'], bg=THEME['bg_card']
         ).pack(side='left')
 
@@ -757,7 +978,7 @@ class JanelaRaioXJogo(tk.Toplevel):
         tbl_feat_frame.pack(fill='both', expand=True, pady=(0, 4))
 
         cols_ia = ('feature', 'valor_bruto', 'val_m', 'pts_m', 'pts_v', 'val_v', 'comp')
-        tree_ia = ttk.Treeview(tbl_feat_frame, columns=cols_ia, show='headings', height=11)
+        tree_ia = ttk.Treeview(tbl_feat_frame, columns=cols_ia, show='headings', height=10)
 
         m_curto = m[:12]
         v_curto = v[:12]
@@ -888,7 +1109,7 @@ class JanelaRaioXJogo(tk.Toplevel):
         texto_box = tk.Text(
             box_txt_frame, bg=THEME['bg_subtle'], fg=THEME['text_primary'], font=FONTS['body'],
             relief='flat', highlightbackground=THEME['border'], highlightthickness=1,
-            padx=12, pady=6, height=4
+            padx=12, pady=6, height=5
         )
         vsb_txt = ttk.Scrollbar(box_txt_frame, orient='vertical', command=texto_box.yview)
         texto_box.configure(yscrollcommand=vsb_txt.set)
@@ -916,10 +1137,20 @@ class JanelaRaioXJogo(tk.Toplevel):
         ])
 
         relatorio_sintese = [
-            f"🎯 SÍNTESE ANALÍTICA DA PARTIDA: {m.upper()} x {v.upper()} ({total_features} Features Verificadas)",
-            f"• Score Total IA: {m} ({total_pts_m:.2f} pts / {pct_score_m:.1%}) x {v} ({total_pts_v:.2f} pts / {pct_score_v:.1%}) — Saldo: {diff_total:+.2f} pts",
-            f"• Situação de Copa: {alerta_copa} │ Risco de Soberba/Poupar: {'ALTO ⚠️' if soberba > 0.4 else ('MODERADO ⚡' if soberba > 0.1 else 'BAIXO ✅')} │ Clássico: {'SIM ⚡' if self.jogo.get('É_Clássico', 0) == 1 else 'Não'}",
+            f"🎯 SÍNTESE ANALÍTICA DA PARTIDA: {m.upper()} x {v.upper()} ({total_features} Features Ajustadas p/ o Confronto)",
+            f"• Score Total IA Ajustada: {m} ({total_pts_m:.2f} pts / {pct_score_m:.1%}) x {v} ({total_pts_v:.2f} pts / {pct_score_v:.1%}) — Saldo: {diff_total:+.2f} pts",
         ]
+        if cal.get('tem_historico'):
+            tops_str = ", ".join(f"{tf['codigo']} ({tf['peso']:.2f}x)" for tf in cal.get('top_features', [])[:4])
+            relatorio_sintese.append(
+                f"• Acertos da IA no Passado ({m} x {v}): {cal['acertos_ajustada']}/{cal['total_passado']} jogos ({cal['taxa_ajustada']:.1%}) no seco "
+                f"│ Duplo: {cal['acertos_duplo']}/{cal['total_passado']} ({cal['taxa_duplo']:.1%}) │ IA Base s/ ajuste: {cal['acertos_base']}/{cal['total_passado']}"
+            )
+            if tops_str:
+                relatorio_sintese.append(f"• Features Mais Valorizadas no Confronto: {tops_str}")
+        relatorio_sintese.append(
+            f"• Situação de Copa: {alerta_copa} │ Risco de Soberba/Poupar: {'ALTO ⚠️' if soberba > 0.4 else ('MODERADO ⚡' if soberba > 0.1 else 'BAIXO ✅')} │ Clássico: {'SIM ⚡' if self.jogo.get('É_Clássico', 0) == 1 else 'Não'}"
+        )
 
         if soberba > 0.3:
             relatorio_sintese.append("• Diagnóstico: ⚠️ Equipe com foco dividido por compromisso decisivo de Copa ou risco de relaxamento. Atenção à escalação.")
@@ -930,9 +1161,16 @@ class JanelaRaioXJogo(tk.Toplevel):
         else:
             relatorio_sintese.append("• Diagnóstico: ⚖️ Confronto pautado pelo equilíbrio técnico, retrospecto H2H e aproveitamento recente no mando.")
 
-        col_prov = 'Coluna 1 (Mandante)' if prob_m > prob_v and prob_m > 0.45 else ('Coluna 2 (Visitante)' if prob_v > prob_m and prob_v > 0.45 else 'Coluna do Meio (Empate) / Duplo Aberto')
-        prot_rec = 'Duplo 1X' if prob_m >= prob_v else 'Duplo X2'
-        relatorio_sintese.append(f"• Sugestão Loteca: {col_prov}   │   Proteção Recomendada: {prot_rec}")
+        if rec_ia['quer_duplo']:
+            relatorio_sintese.append(
+                f"• Palpite IA (JOGAR DUPLO): {rec_ia['onde_duplo'].upper()} [{rec_ia['codigo_duplo']}] "
+                f"— {rec_ia['nomes_duplo']} (Cobertura: {rec_ia['cobertura_duplo']:.1%})   │   {rec_ia['complemento']}"
+            )
+        else:
+            relatorio_sintese.append(
+                f"• Palpite IA (SECO): {rec_ia['seco_lider']} ({rec_ia['prob_lider']:.1%})   │   "
+                f"Onde jogar Duplo p/ proteção: {rec_ia['onde_duplo']} [{rec_ia['codigo_duplo']}] — {rec_ia['nomes_duplo']} ({rec_ia['cobertura_duplo']:.1%})"
+            )
 
         texto_visivel = "\n".join(relatorio_sintese)
         texto_completo_clipboard = "\n".join(linhas_features_txt + relatorio_sintese)

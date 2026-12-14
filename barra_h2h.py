@@ -14,47 +14,87 @@ class BarraH2HVisual(tk.Canvas):
     - Empates (Âmbar / Laranja)
     - Vitórias do Visitante (Vermelho / Rose)
     """
-    def __init__(self, parent, v_m: int = 1, emp: int = 1, v_v: int = 1, altura: int = 30, **kw):
+    def __init__(
+        self,
+        parent,
+        v_m: int = 1,
+        emp: int = 1,
+        v_v: int = 1,
+        altura: int = 30,
+        peso_m: float = None,
+        peso_e: float = None,
+        peso_v: float = None,
+        **kw,
+    ):
         kw.setdefault('height', altura)
         kw.setdefault('bg', THEME['bg_card'])
         kw.setdefault('highlightthickness', 0)
         kw.setdefault('relief', 'flat')
         super().__init__(parent, **kw)
 
-        self.v_m = max(0, v_m)
-        self.emp = max(0, emp)
-        self.v_v = max(0, v_v)
-
-        self.bind('<Configure>', lambda e: self.redesenhar())
-
-    def atualizar(self, v_m: int, emp: int, v_v: int):
-        """Atualiza os valores e solicita redesenho imediato."""
         self.v_m = max(0, int(v_m))
         self.emp = max(0, int(emp))
         self.v_v = max(0, int(v_v))
+        self.peso_m = max(0.0, float(peso_m)) if peso_m is not None else None
+        self.peso_e = max(0.0, float(peso_e)) if peso_e is not None else None
+        self.peso_v = max(0.0, float(peso_v)) if peso_v is not None else None
+
+        self.bind('<Configure>', lambda e: self.redesenhar())
+
+    def atualizar(
+        self,
+        v_m: int,
+        emp: int,
+        v_v: int,
+        peso_m: float = None,
+        peso_e: float = None,
+        peso_v: float = None,
+    ):
+        """Atualiza os valores brutos e pesos contextuais e solicita redesenho imediato."""
+        self.v_m = max(0, int(v_m))
+        self.emp = max(0, int(emp))
+        self.v_v = max(0, int(v_v))
+        self.peso_m = max(0.0, float(peso_m)) if peso_m is not None else None
+        self.peso_e = max(0.0, float(peso_e)) if peso_e is not None else None
+        self.peso_v = max(0.0, float(peso_v)) if peso_v is not None else None
         self.redesenhar()
 
     def redesenhar(self):
-        """Desenha a barra proporcional com visual moderno e tags legíveis."""
+        """Desenha a barra proporcional (ponderada por contexto H2H quando disponível)."""
         self.delete('all')
         W = self.winfo_width()
         H = self.winfo_height()
         if W < 30 or H < 10:
             return
 
-        tot = self.v_m + self.emp + self.v_v
-        if tot == 0:
+        tot_bruto = self.v_m + self.emp + self.v_v
+        usa_pesos = (
+            self.peso_m is not None
+            and self.peso_e is not None
+            and self.peso_v is not None
+            and (self.peso_m + self.peso_e + self.peso_v) > 0
+        )
+
+        if tot_bruto == 0:
             pct_m, pct_e, pct_v = 0.333, 0.334, 0.333
             tem_dados = False
+        elif usa_pesos:
+            tot_peso = self.peso_m + self.peso_e + self.peso_v
+            pct_m = self.peso_m / tot_peso
+            pct_e = self.peso_e / tot_peso
+            pct_v = self.peso_v / tot_peso
+            tem_dados = True
         else:
-            pct_m = self.v_m / tot
-            pct_e = self.emp / tot
-            pct_v = self.v_v / tot
+            pct_m = self.v_m / tot_bruto
+            pct_e = self.emp / tot_bruto
+            pct_v = self.v_v / tot_bruto
             tem_dados = True
 
-        wm = int(pct_m * W)
-        we = int(pct_e * W)
-        wv = W - wm - we
+        wm = int(round(pct_m * W))
+        we = int(round(pct_e * W))
+        if wm + we > W:
+            we = max(0, W - wm)
+        wv = max(0, W - wm - we)
 
         pad_y = 3
         y1, y2 = pad_y, H - pad_y
