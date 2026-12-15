@@ -343,7 +343,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/brasileirao-serie-d-2009/14068/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/brasileirao-serie-d-2026/212952/calendario",
     "ativo": false,
-    "ultima_atualizacao": "2026-12-15T12:13:39.637575"
+    "ultima_atualizacao": "2026-12-15T19:47:22.745697"
   },
   "copadobrasil": {
     "nome": "Copa do Brasil",
@@ -387,7 +387,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/european-cup-1955-56/660/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/uefa-champions-league-2026-27/219094/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-15T12:13:39.595560"
+    "ultima_atualizacao": "2026-12-15T19:47:22.986382"
   },
   "premierleague": {
     "nome": "Premier League",
@@ -398,7 +398,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/division-one-1888-89/813/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/premier-league-2026-27/219695/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-15T12:13:39.741390"
+    "ultima_atualizacao": "2026-12-15T19:47:22.865968"
   },
   "laliga": {
     "nome": "Campeonato Espanhol",
@@ -409,7 +409,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/la-liga-1928-1929/2107/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/laliga-ea-sports-2026-27/219487/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-15T12:14:00.672054"
+    "ultima_atualizacao": "2026-12-15T19:47:43.827303"
   },
   "europaleague": {
     "nome": "UEFA Europa League",
@@ -420,7 +420,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/uefa-cup-1971-72/1712/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/uefa-europa-league-2026-27/219039/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-15T12:14:00.690865"
+    "ultima_atualizacao": "2026-12-15T19:47:44.017915"
   },
   "serieA": {
     "nome": "Campeonato Italiano Serie A",
@@ -431,7 +431,7 @@
     "url_inicial": "https://www.ogol.com.br/edicao/liga-italiana-1897-98/26217/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/serie-a-2026-27/219486/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-15T12:14:00.951143"
+    "ultima_atualizacao": "2026-12-15T19:47:44.065698"
   },
   "ligue1": {
     "nome": "Campeonato Francês Ligue 1",
@@ -442,6 +442,6 @@
     "url_inicial": "https://www.ogol.com.br/edicao/ligue-1-1932-33/23132/calendario",
     "url_atual": "https://www.ogol.com.br/edicao/ligue-1-mcdonald-s-2026-27/219588/calendario",
     "ativo": true,
-    "ultima_atualizacao": "2026-12-15T12:14:21.905129"
+    "ultima_atualizacao": "2026-12-15T19:48:05.018497"
   }
 }
