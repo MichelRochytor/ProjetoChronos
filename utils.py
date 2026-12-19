@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Funções Utilitárias e Tratamento de Dados Históricos
+PROJETO CHRONOS — Funções Utilitárias e Tratamento de Dados Históricos
 Cálculos estatísticos, formatação de fases, parsing de datas e estimativas preditivas.
 """
 
@@ -23,7 +23,9 @@ def normalizar_texto(texto: str) -> str:
     return sem_acento.strip().lower()
 
 
-_RE_PLACAR = re.compile(r'(\d+)\s*[-–xX]\s*(\d+)')
+_RE_PLACAR = re.compile(r'(\d+)(?:\s*\(\d+\))?\s*[-–xX]\s*(\d+)')
+_RE_PEN_SUFIXO = re.compile(r'\((\d+)\s*[-–xX]\s*(\d+)\s*pen', re.IGNORECASE)
+_RE_PEN_INLINE = re.compile(r'^\s*\d+\s*\((\d+)\)\s*[-–xX]\s*\d+\s*\((\d+)\)')
 
 # Probabilidades neutras de referência entre duas equipes de mesma força (considerando mando +60 Elo e ~30.6% empate)
 PROB_BASE_CASA = 0.406
@@ -50,10 +52,24 @@ def extrair_gols_validos(placar):
 def extrair_gols(placar) -> tuple[int, int]:
     """
     Extrai com segurança os gols do tempo normal via regex.
-    Suporta formatos como '2-1', '2x1', '2 - 1', '1-1 (pen 4-3)', etc.
+    Suporta formatos como '2-1', '2x1', '2 - 1', '1-1 (pen 4-3)', '0 (5)-0 (3)', etc.
     """
     res = extrair_gols_validos(placar)
     return res if res is not None else (0, 0)
+
+
+def extrair_penaltis(placar) -> tuple[int, int] | None:
+    """Extrai o placar de pênaltis (pen_mandante, pen_visitante) quando houver disputa por pênaltis."""
+    if not placar:
+        return None
+    s = str(placar).strip()
+    m1 = _RE_PEN_SUFIXO.search(s)
+    if m1:
+        return int(m1.group(1)), int(m1.group(2))
+    m2 = _RE_PEN_INLINE.search(s)
+    if m2:
+        return int(m2.group(1)), int(m2.group(2))
+    return None
 
 
 ALIASES_CLUBES = {
@@ -149,6 +165,9 @@ ALIASES_CLUBES = {
     'milan': 'Milan', 'ac milan': 'Milan',
     'roma': 'Roma', 'as roma': 'Roma',
     'napoli': 'Napoli', 'ssc napoli': 'Napoli',
+    'como': 'Como 1907', 'como 1907': 'Como 1907',
+    'malaga': 'Málaga', 'malaga cf': 'Málaga',
+    'marseille': 'Marseille', 'olympique de marseille': 'Marseille', 'olympique marselha': 'Marseille',
     'benfica': 'Benfica', 'sl benfica': 'Benfica',
     'porto': 'Porto', 'fc porto': 'Porto',
     'sporting': 'Sporting CP', 'sporting cp': 'Sporting CP', 'sporting lisboa': 'Sporting CP',
@@ -251,22 +270,38 @@ def parse_data_historica(data_str, ano_campeonato=None):
 
 def formatar_fase_universal(r_raw, f_raw, comp="") -> str:
     """
-    Formata fases e rodadas para qualquer época histórica (1971 a 2026).
+    Formata fases e rodadas para qualquer época histórica (1888 a 2026),
+    incluindo Fase Preliminar, Fase de Grupos, Fase de Liga (Pontos Corridos) e Chaves Eliminatórias.
     """
     r_str = str(r_raw).strip() if pd.notna(r_raw) else ''
     f_str = str(f_raw).strip() if pd.notna(f_raw) else ''
-    val = r_str or f_str
+    if r_str.lower() == 'nan':
+        r_str = ''
+    if f_str.lower() == 'nan':
+        f_str = ''
 
-    if not val or val == 'nan':
+    # Se ambos existem (ex: Fase='O', Rodada='1' em CSVs com Ida/Volta), prioriza a Fase quando Rodada é só número
+    if f_str and (not r_str or re.match(r'^\d+$', r_str)):
+        val = f_str
+    else:
+        val = r_str or f_str
+
+    if not val:
         return 'Fase Única'
 
     mapa_especial = {
-        '1F': '1ª Fase', '2F': '2ª Fase', '3F': '3ª Fase', '4F': '4ª Fase',
+        '1E': '1ª Fase Preliminar', '2E': '2ª Fase Preliminar', '3E': '3ª Fase Preliminar',
+        '1PE': 'Fase Preliminar', '2PE': '2ª Fase Preliminar', 'FP': 'Fase Preliminar', 'PR': 'Fase Preliminar',
+        '1F': '1ª Fase', '2F': '2ª Fase', '3F': '3ª Fase', '4F': '4ª Fase', '5F': '5ª Fase',
+        'FL': 'Fase de Liga', 'Fase Liga': 'Fase de Liga', 'League': 'Fase de Liga', 'FASE LIGA': 'Fase de Liga',
+        'FG': 'Fase de Grupos',
+        'POff': 'Playoffs (Mata-Mata)', 'POut': 'Playoffs (Mata-Mata)',
+        '1/16': '16-avos de Final',
         '1/8': 'Oitavas de Final', 'O': 'Oitavas de Final',
         'QF': 'Quartas de Final', 'Q': 'Quartas de Final',
         'SF': 'Semifinais', 'S': 'Semifinais',
+        '3/4': 'Disputa de 3º Lugar',
         'F': 'Final',
-        'PR': 'Fase Preliminar', 'FG': 'Fase de Grupos'
     }
     if val in mapa_especial:
         return mapa_especial[val]
@@ -275,38 +310,84 @@ def formatar_fase_universal(r_raw, f_raw, comp="") -> str:
     if re.match(r'^\d+$', val):
         return f"Rodada {int(val):02d}"
 
-    # Letra de grupo (ex: 'A', 'B', 'C' dos anos 70/80)
+    # Letra de grupo (ex: 'A', 'B', 'C'..'L')
     if re.match(r'^[A-Za-z]$', val):
         return f"Grupo {val.upper()}"
 
     return val
 
 
+def classificar_tipo_fase_copa(fase_fmt: str) -> str:
+    """
+    Classifica uma Fase_Formatada em:
+      - 'liga': Fase de Liga (Pontos Corridos moderna da Champions/Europa League)
+      - 'grupo': Fase de Grupos (Grupo A, Grupo B, ...)
+      - 'chave': Mata-Mata / Eliminatórias (Preliminar, 1ª..5ª Fase, Playoffs, 16-avos, Oitavas, Quartas, Semifinais, Final)
+      - 'rodada': Rodada comum de campeonato de pontos corridos
+    """
+    n = str(fase_fmt or '').strip().lower()
+    if 'fase de liga' in n:
+        return 'liga'
+    if n.startswith('grupo ') or 'fase de grupos' in n:
+        return 'grupo'
+    if any(k in n for k in (
+        'preliminar', 'ª fase', 'playoff', '16-avos', 'oitavas', 'quartas',
+        'semifina', '3º lugar', 'terceiro', 'final', 'mata-mata', 'eliminat'
+    )):
+        return 'chave'
+    return 'rodada'
+
+
 def peso_ordem_fase(nome) -> int:
     """
-    Ordena fases de forma cronológica lógica (1ª Fase, Grupos, ..., Final).
+    Ordena fases de forma cronológica lógica (Preliminares -> Fase de Liga / Grupos -> Playoffs -> Oitavas -> Quartas -> Semifinais -> Final).
     """
-    n = str(nome).lower()
-    if 'final' in n and 'semi' not in n and 'oitav' not in n and 'quart' not in n:
+    n = str(nome).strip().lower()
+
+    # Itens especiais de visão consolidada na barra lateral
+    if n.startswith('📊 tabela pontos corridos'):
+        return 95
+    if n.startswith('📊 fase de grupos'):
+        return 195
+    if n.startswith('🏆 chaves do mata-mata'):
+        return 590
+
+    if 'final' in n and not any(x in n for x in ('semi', 'oitav', 'quart', '16-avos')):
         return 999
+    if '3º lugar' in n or 'terceiro' in n:
+        return 950
     if 'semi' in n:
         return 900
     if 'quart' in n or 'qf' in n:
         return 800
     if 'oitav' in n or '1/8' in n:
         return 700
+    if '16-avos' in n or '1/16' in n:
+        return 650
+    if 'playoff' in n:
+        return 600
+
+    if 'fase de liga' in n:
+        m_fl = re.search(r'rodada\s*(\d+)', n)
+        return 100 + (int(m_fl.group(1)) if m_fl else 0)
+
+    if 'preliminar' in n:
+        m_pr = re.search(r'(\d+)', n)
+        return 10 + (int(m_pr.group(1)) * 5 if m_pr else 0)
+
+    m_fase = re.search(r'(\d+)\s*ª?\s*fase', n)
+    if m_fase:
+        return 35 + int(m_fase.group(1)) * 10
+
+    m_grp = re.search(r'grupo\s*([a-z])\b', n)
+    if m_grp:
+        return 200 + (ord(m_grp.group(1)) - ord('a'))
+    if 'fase de grupos' in n:
+        return 198
 
     m_rod = re.search(r'rodada\s*(\d+)', n)
     if m_rod:
         return int(m_rod.group(1))
-
-    m_fase = re.search(r'(\d+)\s*ª?\s*fase', n)
-    if m_fase:
-        return int(m_fase.group(1)) * 10
-
-    m_grp = re.search(r'grupo\s*([a-z])', n)
-    if m_grp:
-        return 100 + (ord(m_grp.group(1)) - ord('a'))
 
     return 500
 
@@ -410,25 +491,19 @@ def calcular_soberba(
     mom_adv: float = 1.5
 ) -> float:
     """
-    Calcula o risco de relaxamento/soberba de uma equipe (0.0 a 1.0).
-    Combina foco dividido com Copa próxima + enfrentamento de adversário fraco na tabela.
+    Calcula o risco de ir com reserva / soberba de uma equipe (0.0 a 1.0).
+    REGRA ESTRITA: A soberba SÓ existe se o time tiver Copa na mesma semana / dia próximo
+    (risco_copa > 0) que o leve a poupar titulares ou entrar desgastado. Sem Copa, é 0.0.
     """
     risco_base = float(risco_copa or 0.0)
-    adv_fraco = (pos_adv >= 14) or (pos_time > 0 and pos_adv > 0 and (pos_adv - pos_time) >= 5)
+    if risco_base <= 0.0:
+        return 0.0
 
-    if risco_base > 0:
-        if adv_fraco:
-            gap_bonus = max(0.10, min(0.35, (pos_adv - pos_time) * 0.025)) if (pos_time > 0 and pos_adv > pos_time) else 0.15
-            return round(min(1.0, risco_base + gap_bonus), 4)
-        return round(min(1.0, risco_base * 0.90), 4)
-
-    # Sem copa próxima, mas favorito destacado na ponta contra adversário na parte baixa
-    if pos_time > 0 and pos_adv > 0 and pos_time <= 6 and pos_adv >= 15:
-        gap = pos_adv - pos_time
-        mom_bonus = max(0.0, (mom_time - mom_adv) * 0.04)
-        return round(min(0.35, max(0.05, (gap - 7) * 0.02 + mom_bonus)), 4)
-
-    return 0.0
+    adv_fraco = (pos_adv >= 13) or (pos_time > 0 and pos_adv > 0 and (pos_adv - pos_time) >= 5)
+    if adv_fraco:
+        gap_bonus = max(0.08, min(0.30, (pos_adv - pos_time) * 0.022)) if (pos_time > 0 and pos_adv > pos_time) else 0.12
+        return round(min(1.0, risco_base + gap_bonus), 4)
+    return round(min(1.0, risco_base * 0.92), 4)
 
 
 _CACHE_META_COMP = {}
@@ -515,9 +590,9 @@ def estimar_chance_reserva_epoca(
 
     chance = 0.0
 
-    # 1. Próximo compromisso mais importante em até 5 dias (clássico "poupar titulares p/ Copa")
-    if dias_ate_prox is not None and 1 <= dias_ate_prox <= 5 and prio_prox > prio_atual:
-        mapa_base = {1: 0.82, 2: 0.74, 3: 0.58, 4: 0.38, 5: 0.18}
+    # 1. Próximo compromisso de Copa em até 7 dias (daqui a 1..7 dias — poupar titulares p/ Copa)
+    if dias_ate_prox is not None and 1 <= dias_ate_prox <= 7 and prio_prox > prio_atual:
+        mapa_base = {1: 0.85, 2: 0.76, 3: 0.62, 4: 0.48, 5: 0.34, 6: 0.22, 7: 0.15}
         c_prox = mapa_base.get(dias_ate_prox, 0.0)
         if mm_prox:
             c_prox += 0.12
@@ -527,22 +602,22 @@ def estimar_chance_reserva_epoca(
             c_prox += 0.10
         chance = max(chance, c_prox)
 
-    # 2. Ressaca / rotação pós-jogo pesado de Copa há até 3 dias
-    if dias_desde_ant is not None and 1 <= dias_desde_ant <= 3 and prio_ant > prio_atual:
-        mapa_pos = {1: 0.65, 2: 0.42, 3: 0.22}
-        c_ant = mapa_pos.get(dias_desde_ant, 0.0) + (0.07 if mm_ant else 0.0)
-        chance = max(chance, c_ant) if chance == 0.0 else min(0.90, chance + c_ant * 0.45)
+    # 2. Ressaca / rotação pós-jogo de Copa há até 7 dias atrás (1..7 dias!)
+    if dias_desde_ant is not None and 1 <= dias_desde_ant <= 7 and prio_ant > prio_atual:
+        mapa_pos = {1: 0.72, 2: 0.56, 3: 0.44, 4: 0.34, 5: 0.24, 6: 0.16, 7: 0.12}
+        c_ant = mapa_pos.get(dias_desde_ant, 0.0) + (0.08 if mm_ant else 0.0)
+        chance = max(chance, c_ant) if chance == 0.0 else min(0.92, chance + c_ant * 0.50)
 
-    # 3. Maratona severa (3 jogos em intervalo curto <= 6 dias) em jogo não eliminatório
+    # 3. Maratona severa (sanduíche de jogos em até 7 dias) em jogo não eliminatório
     if (
         not mm_atual
-        and dias_desde_ant is not None and dias_desde_ant <= 3
-        and dias_ate_prox is not None and dias_ate_prox <= 3
+        and dias_desde_ant is not None and dias_desde_ant <= 7
+        and dias_ate_prox is not None and dias_ate_prox <= 7
         and prio_atual <= max(prio_ant, prio_prox)
     ):
-        chance = max(chance, 0.32)
+        chance = max(chance, 0.48)
 
-    return round(min(0.90, max(0.0, chance)), 4)
+    return round(min(0.92, max(0.0, chance)), 4)
 
 
 def avaliar_desempenho_contextual_jogo(
@@ -701,6 +776,14 @@ def estimar_probabilidades(
     h2h_aprov_m: float = None,
     eh_serie_b: int = 0,
     h2h_peso_total: float = None,
+    rodada: int = 15,
+    risco_copa_m: float = None,
+    risco_copa_v: float = None,
+    eh_copa_jogo: bool = False,
+    diff_pts_tabela: float = 0.0,
+    diff_pts_ia: float = 0.0,
+    ult5_casa_m: dict = None,
+    ult5_fora_v: dict = None,
 ) -> dict:
     """
     Calcula probabilidades estatísticas estimadas para vitória do mandante,
@@ -734,12 +817,11 @@ def estimar_probabilidades(
     # Urgência / Desespero
     score_m += (des_m - des_v) * 0.10
 
-    # Penalidade por soberba / desgaste de copa
-    sob_m_efetiva = soberba_m if soberba_m > 0 else risco_copa
-    if sob_m_efetiva > 0:
-        score_m -= sob_m_efetiva * 0.35
-    if soberba_v > 0:
-        score_v -= soberba_v * 0.25
+    # Risco individualizado de Copa na semana (corrige bug onde risco_copa do visitante punia o mandante!)
+    rc_m = float(risco_copa_m) if risco_copa_m is not None else (float(soberba_m) if (soberba_m > 0 or soberba_v > 0) else float(risco_copa or 0.0))
+    rc_v = float(risco_copa_v) if risco_copa_v is not None else float(soberba_v or 0.0)
+    sob_m_efetiva = calcular_soberba(rc_m, pos_m, pos_v, mom_m, mom_v) if rc_m > 0 else 0.0
+    sob_v_efetiva = calcular_soberba(rc_v, pos_v, pos_m, mom_v, mom_m) if rc_v > 0 else 0.0
 
     # Se for clássico regional, forças se aproximam
     if classico == 1:
@@ -750,7 +832,7 @@ def estimar_probabilidades(
     score_m = max(0.2, score_m)
     score_v = max(0.2, score_v)
 
-    # Probabilidades brutas
+    # Probabilidades brutas (sem efeito de copa/zebra para evitar dupla aplicação)
     soma = score_m + score_v
     ratio_m = score_m / soma
     ratio_v = score_v / soma
@@ -768,29 +850,43 @@ def estimar_probabilidades(
     pct_v = round(resto * ratio_v, 3)
     pct_e = round(1.0 - pct_m - pct_v, 3)
 
-    # Normalizar para somar exatamente 1.0
     tot = pct_m + pct_e + pct_v
-    pct_m /= tot
-    pct_e /= tot
-    pct_v /= tot
+    pct_m_bruto = pct_m / tot
+    pct_e_bruto = pct_e / tot
+    pct_v_bruto = pct_v / tot
 
-    # Determinar favorito e risco de zebra
-    if pct_m >= pct_v + 0.18:
-        favorito = "Mandante"
-        zebra = "Visitante (Zebra Alta)" if pct_v < 0.20 else "Visitante (Possível)"
-    elif pct_v >= pct_m + 0.15:
-        favorito = "Visitante"
-        zebra = "Mandante (Zebra)" if pct_m < 0.22 else "Mandante (Possível)"
-    else:
-        favorito = "Equilibrado / Aberto"
-        zebra = "Baixo (Jogo Pareio)"
+    # Fator decisivo dos últimos 5 jogos em casa (mandante) vs fora (visitante)
+    pm_mando, pe_mando, pv_mando, _ = aplicar_fator_decisivo_ultimos_mando(
+        pct_m_bruto, pct_e_bruto, pct_v_bruto,
+        ult5_casa_m=ult5_casa_m, ult5_fora_v=ult5_fora_v,
+        diff_pts_tabela=diff_pts_tabela, diff_pts_ia=diff_pts_ia,
+    )
+
+    # Aplica as regras estritas de Calendário / Copa na Semana / >20 pts descarta Zebra / Empate Duplo-Copa
+    res_cal = aplicar_regras_zebra_calendario(
+        pm_mando, pe_mando, pv_mando,
+        risco_copa_m=rc_m, risco_copa_v=rc_v,
+        soberba_m=sob_m_efetiva, soberba_v=sob_v_efetiva,
+        pos_m=pos_m, pos_v=pos_v, rodada=rodada,
+        eh_copa_jogo=eh_copa_jogo,
+        diff_pts_tabela=diff_pts_tabela,
+        diff_pts_ia=diff_pts_ia,
+        ult5_casa_m=ult5_casa_m,
+        ult5_fora_v=ult5_fora_v,
+    )
 
     return {
-        'pct_m': pct_m,
-        'pct_e': pct_e,
-        'pct_v': pct_v,
-        'favorito': favorito,
-        'zebra': zebra
+        'pct_m': res_cal['pct_m'],
+        'pct_e': res_cal['pct_e'],
+        'pct_v': res_cal['pct_v'],
+        'pct_m_bruto': pct_m_bruto,
+        'pct_e_bruto': pct_e_bruto,
+        'pct_v_bruto': pct_v_bruto,
+        'favorito': res_cal['favorito'],
+        'zebra': res_cal['zebra'],
+        'indice_zebra': res_cal['indice_zebra'],
+        'zebra_alta': res_cal['zebra_alta'],
+        'lado_zebra': res_cal['lado_zebra'],
     }
 
 
@@ -1826,6 +1922,895 @@ def _classificar_favorito_zebra(pct_m: float, pct_v: float) -> tuple[str, str]:
     return fav, zeb
 
 
+def _extrair_metricas_ult5_mando(ult5_casa_m: dict = None, ult5_fora_v: dict = None) -> dict:
+    """Extrai métricas limpas dos últimos 5 jogos em CASA do mandante e FORA do visitante."""
+    jc = (ult5_casa_m or {}).get('jogos') or []
+    jf = (ult5_fora_v or {}).get('jogos') or []
+    nc = len(jc)
+    nf = len(jf)
+    ap_c = float((ult5_casa_m or {}).get('aproveitamento', 0.50) or 0.0) if nc > 0 else 0.50
+    ap_f = float((ult5_fora_v or {}).get('aproveitamento', 0.38) or 0.0) if nf > 0 else 0.38
+    v_c = int((ult5_casa_m or {}).get('v', 0) or 0)
+    d_c = int((ult5_casa_m or {}).get('d', 0) or 0)
+    sg_c = int((ult5_casa_m or {}).get('sg', 0) or 0)
+    v_f = int((ult5_fora_v or {}).get('v', 0) or 0)
+    d_f = int((ult5_fora_v or {}).get('d', 0) or 0)
+    sg_f = int((ult5_fora_v or {}).get('sg', 0) or 0)
+    conf = min(1.0, min(nc, nf) / 4.0) if (nc >= 2 and nf >= 2) else 0.0
+    forca_c = ap_c - 0.50
+    forca_f = ap_f - 0.40
+    vant_mando = (forca_c - forca_f) + 0.012 * float(np.clip(sg_c - sg_f, -8, 8))
+    return {
+        'nc': nc, 'nf': nf, 'conf': conf,
+        'ap_c': ap_c, 'ap_f': ap_f,
+        'v_c': v_c, 'd_c': d_c, 'sg_c': sg_c,
+        'v_f': v_f, 'd_f': d_f, 'sg_f': sg_f,
+        'vant_mando': vant_mando,
+        'fortaleza_casa_100': (nc >= 4 and ap_c >= 0.95),
+        'fortaleza_casa': (nc >= 4 and ap_c >= 0.80 and d_c <= 1),
+        'visitante_letal_100': (nf >= 4 and ap_f >= 0.95),
+        'visitante_letal': (nf >= 4 and ap_f >= 0.78 and v_f >= 3),
+        'colapso_fora': (nf >= 4 and v_f == 0 and ap_f <= 0.20),
+        'colapso_casa': (nc >= 4 and v_c == 0 and ap_c <= 0.20),
+    }
+
+
+def aplicar_fator_decisivo_ultimos_mando(
+    pct_m: float,
+    pct_e: float,
+    pct_v: float,
+    ult5_casa_m: dict = None,
+    ult5_fora_v: dict = None,
+    diff_pts_tabela: float = 0.0,
+    diff_pts_ia: float = 0.0,
+) -> tuple[float, float, float, dict]:
+    """
+    Verifica os últimos 5 jogos EM CASA do mandante vs últimos 5 jogos FORA do visitante
+    como fator decisivo para definir quem ganha:
+      - Penaliza visitante em colapso fora (0 vitórias e aproveitamento <= 20% nos últimos 4-5 jogos fora),
+        evitando falso favoritismo visitante.
+      - Penaliza mandante em colapso em casa (0 vitórias e aproveitamento <= 20% nos últimos 4-5 jogos em casa).
+      - Desloca probabilidade proporcionalmente ao diferencial real de desempenho Casa vs Fora.
+    """
+    pm = max(0.01, float(pct_m))
+    pe = max(0.01, float(pct_e))
+    pv = max(0.01, float(pct_v))
+    tot = pm + pe + pv
+    pm, pe, pv = pm / tot, pe / tot, pv / tot
+
+    meta = _extrair_metricas_ult5_mando(ult5_casa_m, ult5_fora_v)
+    if meta['conf'] <= 0.0:
+        return pm, pe, pv, meta
+
+    d_tab = float(diff_pts_tabela or 0.0)
+    d_ia = float(diff_pts_ia or 0.0)
+
+    # 1. Visitante sem nenhuma vitória fora nos últimos 4-5 jogos (aprov <= 20%, ex: DDDED = 7%)
+    if meta['colapso_fora'] and d_tab >= -15.0 and d_ia >= -15.0:
+        perda_v = min(max(0.0, pv - 0.12), 0.08 + 0.30 * max(0.0, 0.20 - meta['ap_f']))
+        pv -= perda_v
+        pm += perda_v * 0.72
+        pe += perda_v * 0.28
+
+    # 2. Mandante sem nenhuma vitória em casa nos últimos 4-5 jogos (aprov <= 20%, ex: DEDDD = 7%)
+    if meta['colapso_casa'] and d_tab <= 15.0 and d_ia <= 15.0:
+        perda_m = min(max(0.0, pm - 0.12), 0.08 + 0.30 * max(0.0, 0.20 - meta['ap_c']))
+        pm -= perda_m
+        pv += perda_m * 0.72
+        pe += perda_m * 0.28
+
+    # 3. Diferencial geral Casa (Mandante) vs Fora (Visitante)
+    delta_m = meta['conf'] * float(np.clip(meta['vant_mando'] * 0.13, -0.10, 0.10))
+    if delta_m > 0.002:
+        tr = min(max(0.0, pv - 0.06), delta_m)
+        pv -= tr
+        pm += tr
+    elif delta_m < -0.002:
+        tr = min(max(0.0, pm - 0.08), -delta_m)
+        pm -= tr
+        pv += tr
+
+    pe = float(np.clip(pe, 0.14, 0.42))
+    soma_mv = max(1e-6, pm + pv)
+    resto = 1.0 - pe
+    pm = resto * (pm / soma_mv)
+    pv = resto - pm
+    tot_f = max(1e-6, pm + pe + pv)
+    return pm / tot_f, pe / tot_f, pv / tot_f, meta
+
+
+def aplicar_regras_zebra_calendario(
+    pct_m: float,
+    pct_e: float,
+    pct_v: float,
+    risco_copa_m: float = 0.0,
+    risco_copa_v: float = 0.0,
+    soberba_m: float = 0.0,
+    soberba_v: float = 0.0,
+    pos_m: int = 0,
+    pos_v: int = 0,
+    rodada: int = 15,
+    eh_copa_jogo: bool = False,
+    diff_pts_tabela: float = 0.0,
+    diff_pts_ia: float = 0.0,
+    ult5_casa_m: dict = None,
+    ult5_fora_v: dict = None,
+) -> dict:
+    """
+    Calcula Zebra, Soberba e ajuste de probabilidades seguindo estritamente o Calendário de Copas,
+    Diferença de Pontuação (> 20 pts descarta a zebra) e Últimos 5 Jogos Casa/Fora:
+      0. Se a diferença de pontuação a favor do favorito for > 20 pontos (na tabela do campeonato OU
+         na pontuação consolidada das 42 features da IA):
+         -> DESCARTA A ZEBRA (indice_zebra = 0, zebra_alta = False, sem penalizar o favorito!).
+      1. Sem Copa na mesma semana (risco_copa_m == 0 e risco_copa_v == 0) ou se o próprio jogo já é Copa:
+         -> Soberba = 0, Índice de Zebra = 0, nenhuma distorção nas probabilidades.
+      2. Os 2 times têm Copa na mesma semana + longe do campeonato acabar (rodada <= 27) + buscando título (ambos G7):
+         -> Se um dos lados domina amplamente o mando recente (ex.: visitante >= 78% fora e +24% sobre casa),
+            respeita o fator decisivo de mando; caso contrário, O MAIS PROVÁVEL É EMPATE [X]!
+      3. Apenas 1 time tem Copa na mesma semana (1..7 dias):
+         -> Ativa Zebra na semana, EXCETO se o favorito detiver fortaleza 100% em casa/fora ou o azarão
+            estiver em colapso total sem vitória fora/casa.
+    """
+    pm = max(0.01, float(pct_m))
+    pe = max(0.01, float(pct_e))
+    pv = max(0.01, float(pct_v))
+    tot = pm + pe + pv
+    pm, pe, pv = pm / tot, pe / tot, pv / tot
+
+    rc_m = max(0.0, float(risco_copa_m or 0.0))
+    rc_v = max(0.0, float(risco_copa_v or 0.0))
+    pm_pos = int(pos_m or 0)
+    pv_pos = int(pos_v or 0)
+    rod = int(rodada or 15)
+    d_tab = float(diff_pts_tabela or 0.0)
+    d_ia = float(diff_pts_ia or 0.0)
+    meta_mando = _extrair_metricas_ult5_mando(ult5_casa_m, ult5_fora_v)
+
+    # Soberba SÓ existe se o respectivo time tiver Copa na mesma semana
+    sob_m = calcular_soberba(rc_m, pm_pos, pv_pos) if rc_m > 0.0 else 0.0
+    sob_v = calcular_soberba(rc_v, pv_pos, pm_pos) if rc_v > 0.0 else 0.0
+
+    fav_puro = "Mandante" if pm >= pv + 0.14 else ("Visitante" if pv >= pm + 0.12 else "Equilibrado / Aberto")
+
+    # REGRA 1: Sem calendário apertado / Copa na mesma semana (ou o próprio jogo já é Copa) -> ZERO zebra!
+    if eh_copa_jogo or (rc_m <= 0.05 and rc_v <= 0.05):
+        pm_f = round(pm, 4)
+        pe_f = round(pe, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        zeb_txt = "Jogo de Copa (Titulares)" if eh_copa_jogo else "Baixo (Calendário Livre)"
+        return {
+            'pct_m': pm_f,
+            'pct_e': pe_f,
+            'pct_v': pv_f,
+            'favorito': fav_puro,
+            'zebra': zeb_txt,
+            'indice_zebra': 0.0,
+            'zebra_alta': False,
+            'lado_zebra': None,
+        }
+
+    tem_copa_m = (rc_m >= 0.15)
+    tem_copa_v = (rc_v >= 0.15)
+
+    # REGRA 0: Diferença > 20 pontos (na Tabela OU na Pontuação das 42 Features) -> DESCARTA A ZEBRA!
+    dom_m_20 = (d_tab > 20.0) or (d_ia > 20.0)
+    dom_v_20 = (d_tab < -20.0) or (d_ia < -20.0)
+    if dom_m_20 and tem_copa_m:
+        pm_f = round(pm, 4)
+        pe_f = round(pe, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        motivo_pts = f"+{int(round(d_tab))} pts Tabela" if d_tab > 20.0 else f"+{d_ia:.1f} pts IA"
+        return {
+            'pct_m': pm_f,
+            'pct_e': pe_f,
+            'pct_v': pv_f,
+            'favorito': "Mandante (Domínio > 20 pts)",
+            'zebra': f"Descartada ({motivo_pts} > 20)",
+            'indice_zebra': 0.0,
+            'zebra_alta': False,
+            'lado_zebra': None,
+        }
+    if dom_v_20 and tem_copa_v:
+        pm_f = round(pm, 4)
+        pe_f = round(pe, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        motivo_pts = f"+{int(round(abs(d_tab)))} pts Tabela" if d_tab < -20.0 else f"+{abs(d_ia):.1f} pts IA"
+        return {
+            'pct_m': pm_f,
+            'pct_e': pe_f,
+            'pct_v': pv_f,
+            'favorito': "Visitante (Domínio > 20 pts)",
+            'zebra': f"Descartada ({motivo_pts} > 20)",
+            'indice_zebra': 0.0,
+            'zebra_alta': False,
+            'lado_zebra': None,
+        }
+
+    # REGRA 2: OS 2 TIMES têm Copa na mesma semana!
+    if tem_copa_m and tem_copa_v:
+        longe_do_fim = (rod <= 27)
+        buscando_titulo = (1 <= pm_pos <= 7 and 1 <= pv_pos <= 7)
+        media_rc = 0.5 * (rc_m + rc_v)
+
+        if longe_do_fim and buscando_titulo:
+            # Verifica se um dos dois tem domínio decisivo nos últimos 5 jogos no mando (ex: Visitante >= 78% fora vs Casa <= 56%)
+            if meta_mando['visitante_letal'] and (meta_mando['ap_f'] - meta_mando['ap_c']) >= 0.24 and abs(rc_m - rc_v) <= 0.12:
+                pe_alvo = min(0.36, max(0.30, pe + 0.04))
+                pv_alvo = max(pv + 0.08, pe_alvo + 0.025)
+                pm_alvo = max(0.14, 1.0 - pe_alvo - pv_alvo)
+                tot_n = pm_alvo + pe_alvo + pv_alvo
+                pm_f = round(pm_alvo / tot_n, 4)
+                pe_f = round(pe_alvo / tot_n, 4)
+                pv_f = round(1.0 - pm_f - pe_f, 4)
+                return {
+                    'pct_m': pm_f,
+                    'pct_e': pe_f,
+                    'pct_v': pv_f,
+                    'favorito': "Visitante (Forte Fora + Ambos c/ Copa)",
+                    'zebra': f"✈️ Visitante {meta_mando['ap_f']:.0%} Fora (Ambos c/ Copa)",
+                    'indice_zebra': round(min(0.45, media_rc * 0.50), 4),
+                    'zebra_alta': False,
+                    'lado_zebra': None,
+                }
+            if meta_mando['fortaleza_casa'] and (meta_mando['ap_c'] - meta_mando['ap_f']) >= 0.28 and abs(rc_m - rc_v) <= 0.12:
+                pe_alvo = min(0.36, max(0.30, pe + 0.04))
+                pm_alvo = max(pm + 0.06, pe_alvo + 0.025)
+                pv_alvo = max(0.12, 1.0 - pe_alvo - pm_alvo)
+                tot_n = pm_alvo + pe_alvo + pv_alvo
+                pm_f = round(pm_alvo / tot_n, 4)
+                pe_f = round(pe_alvo / tot_n, 4)
+                pv_f = round(1.0 - pm_f - pe_f, 4)
+                return {
+                    'pct_m': pm_f,
+                    'pct_e': pe_f,
+                    'pct_v': pv_f,
+                    'favorito': "Mandante (Fortaleza Casa + Ambos c/ Copa)",
+                    'zebra': f"🏠 Mandante {meta_mando['ap_c']:.0%} Casa (Ambos c/ Copa)",
+                    'indice_zebra': round(min(0.45, media_rc * 0.50), 4),
+                    'zebra_alta': False,
+                    'lado_zebra': None,
+                }
+
+            # Ambos na briga pelo título, longe do fim e com Copa na semana -> EMPATE É O MAIS PROVÁVEL!
+            diff_rc = rc_m - rc_v
+            pm_adj = max(0.12, pm - diff_rc * 0.14)
+            pv_adj = max(0.12, pv + diff_rc * 0.14)
+            soma_mv = max(1e-6, pm_adj + pv_adj)
+
+            pe_alvo = min(0.46, max(0.39, 0.36 + 0.12 * media_rc))
+            resto_mv = 1.0 - pe_alvo
+            pm_new = resto_mv * (pm_adj / soma_mv)
+            pv_new = resto_mv - pm_new
+
+            # Garante que Empate [X] seja estritamente a maior probabilidade das 3 colunas
+            maior_mv = max(pm_new, pv_new)
+            if pe_alvo <= maior_mv + 0.02:
+                pe_alvo = min(0.46, max(pe_alvo, 0.40))
+                resto_mv = 1.0 - pe_alvo
+                teto_lado = pe_alvo - 0.025
+                if pm_new > teto_lado:
+                    pm_new = teto_lado
+                    pv_new = max(0.12, resto_mv - pm_new)
+                elif pv_new > teto_lado:
+                    pv_new = teto_lado
+                    pm_new = max(0.12, resto_mv - pv_new)
+
+            tot_n = pm_new + pe_alvo + pv_new
+            pm_f = round(pm_new / tot_n, 4)
+            pe_f = round(pe_alvo / tot_n, 4)
+            pv_f = round(1.0 - pm_f - pe_f, 4)
+            return {
+                'pct_m': pm_f,
+                'pct_e': pe_f,
+                'pct_v': pv_f,
+                'favorito': "Empate (Ambos c/ Copa + Título)",
+                'zebra': f"⚖️ Ambos c/ Copa no Topo (R{rod}) → Empate Provável",
+                'indice_zebra': round(min(0.60, media_rc * 0.65), 4),
+                'zebra_alta': False,
+                'lado_zebra': None,
+            }
+
+        # Ambos com Copa, mas fora da briga dupla por título ou na reta final:
+        diff_sob = sob_m - sob_v
+        bonus_emp = min(0.07, 0.08 * min(rc_m, rc_v))
+        pm_new = max(0.08, pm - diff_sob * 0.22 - bonus_emp * 0.5)
+        pv_new = max(0.08, pv + diff_sob * 0.22 - bonus_emp * 0.5)
+        pe_new = min(0.42, pe + bonus_emp)
+        tot_n = pm_new + pe_new + pv_new
+        pm_f = round(pm_new / tot_n, 4)
+        pe_f = round(pe_new / tot_n, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        fav_n = "Mandante" if pm_f >= pv_f + 0.12 else ("Visitante" if pv_f >= pm_f + 0.12 else "Equilibrado (Ambos c/ Copa)")
+        idx_z_duplo = round(min(0.85, max(0.50, abs(diff_sob) + 0.35)), 4)
+        if pm >= pv + 0.06 and diff_sob >= -0.05 and not meta_mando['fortaleza_casa_100'] and not meta_mando['colapso_fora']:
+            z_alta_d, lado_d = True, 'V'
+        elif pv >= pm + 0.06 and diff_sob <= 0.05 and not meta_mando['visitante_letal_100'] and not meta_mando['colapso_casa']:
+            z_alta_d, lado_d = True, 'M'
+        else:
+            z_alta_d, lado_d = False, None
+        return {
+            'pct_m': pm_f,
+            'pct_e': pe_f,
+            'pct_v': pv_f,
+            'favorito': fav_n,
+            'zebra': f"⚡ Ambos c/ Copa ({rc_m:.0%} x {rc_v:.0%})",
+            'indice_zebra': idx_z_duplo if z_alta_d else 0.0,
+            'zebra_alta': z_alta_d,
+            'lado_zebra': lado_d,
+        }
+
+    # REGRA 3: APENAS 1 TIME tem Copa na semana (1..7 dias) -> JÁ TEM ZEBRA INDEPENDENTE DOS DIAS!
+    if tem_copa_m and not tem_copa_v:
+        forca_reserva = max(0.50, rc_m, sob_m)
+        if pm >= pv - 0.04:
+            # Se o mandante tem 100% nos últimos jogos em casa (ex: VVVVV) ou visitante em colapso total fora (0V e <=15%), descarta virada seca da zebra!
+            if meta_mando['fortaleza_casa_100'] or (meta_mando['colapso_fora'] and meta_mando['ap_f'] <= 0.15):
+                shift_leve = max(0.0, min(pm - 0.25, pm * 0.06))
+                pm_new = pm - shift_leve
+                pe_new = min(0.38, pe + shift_leve * 0.65)
+                pv_new = pv + shift_leve * 0.35
+                tot_n = pm_new + pe_new + pv_new
+                pm_f = round(pm_new / tot_n, 4)
+                pe_f = round(pe_new / tot_n, 4)
+                pv_f = round(1.0 - pm_f - pe_f, 4)
+                mot_m = f"Casa {meta_mando['ap_c']:.0%}" if meta_mando['fortaleza_casa_100'] else f"Fora {meta_mando['ap_f']:.0%} s/ vit."
+                return {
+                    'pct_m': pm_f, 'pct_e': pe_f, 'pct_v': pv_f,
+                    'favorito': "Mandante (Forte no Mando)",
+                    'zebra': f"Descartada ({mot_m})",
+                    'indice_zebra': 0.0, 'zebra_alta': False, 'lado_zebra': None,
+                }
+
+            fator_shift = (0.10 + 0.36 * max(0.0, forca_reserva - 0.20))
+            shift = max(0.0, min(pm - 0.16, pm * fator_shift))
+            pm_new = pm - shift
+            peso_emp_z = 0.64 if d_tab >= 10.0 else 0.46
+            pv_new = pv + shift * (1.0 - peso_emp_z)
+            pe_new = min(0.42, pe + shift * peso_emp_z)
+            tot_n = pm_new + pe_new + pv_new
+            pm_f = round(pm_new / tot_n, 4)
+            pe_f = round(pe_new / tot_n, 4)
+            pv_f = round(1.0 - pm_f - pe_f, 4)
+            idx_z = round(min(0.95, forca_reserva), 4)
+            z_alta = True
+            fav_n = "Zebra Fora / Empate (Casa Reserva)" if (pv_f + pe_f >= 0.60) else _classificar_favorito_zebra(pm_f, pv_f)[0]
+            zeb_lbl = f"🚨 Visitante Descansado (Casa c/ Copa {idx_z:.0%})"
+            return {
+                'pct_m': pm_f, 'pct_e': pe_f, 'pct_v': pv_f,
+                'favorito': fav_n, 'zebra': zeb_lbl,
+                'indice_zebra': idx_z, 'zebra_alta': z_alta, 'lado_zebra': 'V',
+            }
+        else:
+            # Mandante já era azarão e ainda vai com reserva -> Visitante favorito cresce ainda mais
+            shift = max(0.0, min(pm - 0.07, pm * 0.24 * forca_reserva))
+            pm_new = pm - shift
+            pv_new = pv + shift * 0.72
+            pe_new = pe + shift * 0.28
+            tot_n = pm_new + pe_new + pv_new
+            pm_f = round(pm_new / tot_n, 4)
+            pe_f = round(pe_new / tot_n, 4)
+            pv_f = round(1.0 - pm_f - pe_f, 4)
+            return {
+                'pct_m': pm_f, 'pct_e': pe_f, 'pct_v': pv_f,
+                'favorito': "Visitante (Descansado vs Reserva)",
+                'zebra': "Baixo (Azarão c/ Copa)",
+                'indice_zebra': 0.0, 'zebra_alta': False, 'lado_zebra': None,
+            }
+
+    # Visitante com Copa na semana vs Mandante descansado em casa -> JÁ TEM ZEBRA INDEPENDENTE DOS DIAS!
+    forca_reserva_v = max(0.50, rc_v, sob_v)
+    if pv >= pm - 0.04:
+        if meta_mando['visitante_letal_100'] or (meta_mando['colapso_casa'] and meta_mando['ap_c'] <= 0.15):
+            shift_leve = max(0.0, min(pv - 0.25, pv * 0.06))
+            pv_new = pv - shift_leve
+            pe_new = min(0.38, pe + shift_leve * 0.65)
+            pm_new = pm + shift_leve * 0.35
+            tot_n = pm_new + pe_new + pv_new
+            pm_f = round(pm_new / tot_n, 4)
+            pe_f = round(pe_new / tot_n, 4)
+            pv_f = round(1.0 - pm_f - pe_f, 4)
+            mot_v = f"Fora {meta_mando['ap_f']:.0%}" if meta_mando['visitante_letal_100'] else f"Casa {meta_mando['ap_c']:.0%} s/ vit."
+            return {
+                'pct_m': pm_f, 'pct_e': pe_f, 'pct_v': pv_f,
+                'favorito': "Visitante (Forte Fora)",
+                'zebra': f"Descartada ({mot_v})",
+                'indice_zebra': 0.0, 'zebra_alta': False, 'lado_zebra': None,
+            }
+
+        fator_shift_v = (0.12 + 0.38 * max(0.0, forca_reserva_v - 0.20))
+        shift = max(0.0, min(pv - 0.16, pv * fator_shift_v))
+        pv_new = pv - shift
+        peso_emp_zv = 0.60 if d_tab <= -10.0 else 0.44
+        pm_new = pm + shift * (1.0 - peso_emp_zv)
+        pe_new = min(0.42, pe + shift * peso_emp_zv)
+        tot_n = pm_new + pe_new + pv_new
+        pm_f = round(pm_new / tot_n, 4)
+        pe_f = round(pe_new / tot_n, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        idx_z = round(min(0.95, forca_reserva_v), 4)
+        z_alta = True
+        fav_n = "Zebra Casa / Empate (Fora Reserva)" if (pm_f + pe_f >= 0.60) else _classificar_favorito_zebra(pm_f, pv_f)[0]
+        zeb_lbl = f"🚨 Mandante Descansado (Fora c/ Copa {idx_z:.0%})"
+        return {
+            'pct_m': pm_f, 'pct_e': pe_f, 'pct_v': pv_f,
+            'favorito': fav_n, 'zebra': zeb_lbl,
+            'indice_zebra': idx_z, 'zebra_alta': z_alta, 'lado_zebra': 'M',
+        }
+    else:
+        # Visitante já era azarão e ainda vai com reserva -> Mandante favorito em casa cresce ainda mais
+        shift = max(0.0, min(pv - 0.06, pv * 0.30 * forca_reserva_v))
+        pv_new = pv - shift
+        pm_new = pm + shift * 0.74
+        pe_new = pe + shift * 0.26
+        tot_n = pm_new + pe_new + pv_new
+        pm_f = round(pm_new / tot_n, 4)
+        pe_f = round(pe_new / tot_n, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        return {
+            'pct_m': pm_f, 'pct_e': pe_f, 'pct_v': pv_f,
+            'favorito': "Mandante (Descansado vs Reserva)",
+            'zebra': "Baixo (Azarão c/ Copa)",
+            'indice_zebra': 0.0, 'zebra_alta': False, 'lado_zebra': None,
+        }
+
+
+def _avaliar_indice_zebra_base(
+    pct_m: float,
+    pct_e: float,
+    pct_v: float,
+    soberba_m: float = 0.0,
+    soberba_v: float = 0.0,
+    des_m: float = 0.0,
+    des_v: float = 0.0,
+    classico: int = 0,
+) -> tuple[str, str, float, bool, str | None]:
+    """
+    Avalia o Índice de Zebra (0.0 a 1.0) sem distorcer cegamente as probabilidades.
+    Retorna: (favorito, rotulo_zebra, indice_zebra, zebra_alta, lado_zebra).
+    """
+    pm = max(0.01, float(pct_m))
+    pe = max(0.01, float(pct_e))
+    pv = max(0.01, float(pct_v))
+    tot = pm + pe + pv
+    pm, pe, pv = pm / tot, pe / tot, pv / tot
+
+    sob_m = max(0.0, float(soberba_m or 0.0))
+    sob_v = max(0.0, float(soberba_v or 0.0))
+    dm = max(0.0, float(des_m or 0.0))
+    dv = max(0.0, float(des_v or 0.0))
+    cls = 1 if int(classico or 0) == 1 else 0
+
+    fav_orig, zeb_orig = _classificar_favorito_zebra(pm, pv)
+    lado_zebra = None
+    zebra_alta = False
+    indice_zebra = 0.20
+
+    if pm >= pv + 0.18:
+        lado_zebra = 'V'
+        if pv < 0.20:
+            zebra_alta = True
+            indice_zebra = min(1.0, 0.72 + (0.20 - pv) * 1.40 + sob_m * 0.25 + dv * 0.12 + cls * 0.08)
+        else:
+            indice_zebra = min(1.0, 0.32 + max(0.0, 0.25 - pv) * 1.15 + sob_m * 0.42 + dv * 0.16 + cls * 0.10)
+            zebra_alta = (indice_zebra >= 0.65)
+    elif pv >= pm + 0.15:
+        lado_zebra = 'M'
+        if pm < 0.22:
+            zebra_alta = True
+            indice_zebra = min(1.0, 0.72 + (0.22 - pm) * 1.40 + sob_v * 0.25 + dm * 0.12 + cls * 0.08)
+        else:
+            indice_zebra = min(1.0, 0.32 + max(0.0, 0.27 - pm) * 1.15 + sob_v * 0.42 + dm * 0.16 + cls * 0.10)
+            zebra_alta = (indice_zebra >= 0.65)
+
+    return fav_orig, zeb_orig, round(indice_zebra, 4), zebra_alta, lado_zebra
+
+
+def aplicar_peso_zebra_alta(
+    pct_m: float,
+    pct_e: float,
+    pct_v: float,
+    soberba_m: float = 0.0,
+    soberba_v: float = 0.0,
+    des_m: float = 0.0,
+    des_v: float = 0.0,
+    classico: int = 0,
+    taxa_zebra_confronto: float = None,
+    taxa_empate_confronto: float = None,
+    evidencia_confronto: float = 0.0,
+) -> dict:
+    """
+    Balanceia o peso da Zebra com base no CONFRONTO entre os times e nas MESMAS CONDIÇÕES:
+      - Se há histórico nas mesmas condições (evidencia_confronto > 0):
+          * Só aplica peso forte para Zebra/Empate quando o confronto realmente mostra
+            tropeços do favorito (zebra ou empate) nessas mesmas condições.
+          * Quando no confronto o favorito costuma confirmar nessas condições, preserva o favorito.
+          * A repartição entre Zebra e Empate segue a proporção real observada no confronto.
+      - Se não há histórico no confronto: aplica apenas cautela proporcional à soberba/desespero real.
+    """
+    pm = max(0.01, float(pct_m))
+    pe = max(0.01, float(pct_e))
+    pv = max(0.01, float(pct_v))
+    tot = pm + pe + pv
+    pm, pe, pv = pm / tot, pe / tot, pv / tot
+
+    fav_orig, zeb_orig, indice_zebra, zebra_alta, lado_zebra = _avaliar_indice_zebra_base(
+        pm, pe, pv,
+        soberba_m=soberba_m, soberba_v=soberba_v,
+        des_m=des_m, des_v=des_v, classico=classico,
+    )
+
+    if lado_zebra is None:
+        return {
+            'pct_m': round(pm, 4),
+            'pct_e': round(pe, 4),
+            'pct_v': round(1.0 - round(pm, 4) - round(pe, 4), 4),
+            'favorito': fav_orig,
+            'zebra': zeb_orig,
+            'indice_zebra': indice_zebra,
+            'zebra_alta': False,
+            'lado_zebra': None,
+            'peso_zebra_aplicado': 0.0,
+        }
+
+    fator_retirada = 0.0
+    prop_zebra = 0.55
+    prop_emp = 0.45
+    ativar_alerta = False
+
+    if taxa_zebra_confronto is not None and taxa_empate_confronto is not None and evidencia_confronto > 0.35:
+        tz = max(0.0, min(1.0, float(taxa_zebra_confronto)))
+        te = max(0.0, min(1.0, float(taxa_empate_confronto)))
+        taxa_upset = min(1.0, tz + te)
+        conf_evid = min(1.0, float(evidencia_confronto) / 3.0)
+
+        # Só puxa forte para zebra/empate se o histórico NAS MESMAS CONDIÇÕES sustentar tropeço do favorito
+        if taxa_upset >= 0.38:
+            excesso_upset = min(1.0, (taxa_upset - 0.30) / 0.55)
+            fator_indice = 0.55 + 0.45 * indice_zebra
+            # Peso adaptativo: quanto mais o confronto dá zebra/empate nas mesmas condições, maior o deslocamento
+            fator_retirada = conf_evid * fator_indice * (0.28 + 0.42 * excesso_upset)
+            fator_retirada = min(0.66, fator_retirada)
+            if (tz + te) > 1e-6:
+                prop_zebra = max(0.25, min(0.75, tz / (tz + te)))
+                prop_emp = 1.0 - prop_zebra
+            ativar_alerta = (taxa_upset >= 0.48 and fator_retirada >= 0.20)
+        else:
+            # Favorito historicamente dominante nas mesmas condições: não derruba o favorito!
+            fator_retirada = 0.0
+            ativar_alerta = False
+            zeb_orig = f"{zeb_orig} (Fav. domina no H2H: {(1.0 - taxa_upset):.0%})"
+    else:
+        # Sem histórico de confronto: só reage se houver soberba/copa real do favorito
+        sob_fav = float(soberba_m or 0.0) if lado_zebra == 'V' else float(soberba_v or 0.0)
+        if zebra_alta and sob_fav >= 0.30:
+            fator_retirada = min(0.35, 0.18 + sob_fav * 0.25)
+            ativar_alerta = True
+
+    if fator_retirada <= 0.02:
+        pm_f = round(pm, 4)
+        pe_f = round(pe, 4)
+        pv_f = round(1.0 - pm_f - pe_f, 4)
+        return {
+            'pct_m': pm_f,
+            'pct_e': pe_f,
+            'pct_v': pv_f,
+            'favorito': fav_orig,
+            'zebra': zeb_orig,
+            'indice_zebra': indice_zebra,
+            'zebra_alta': False,
+            'lado_zebra': lado_zebra,
+            'peso_zebra_aplicado': 0.0,
+        }
+
+    if lado_zebra == 'V':
+        shift = max(0.0, min(pm - 0.16, pm * fator_retirada))
+        pm_new = pm - shift
+        pv_new = pv + shift * prop_zebra
+        pe_new = pe + shift * prop_emp
+        if pe_new > 0.45:
+            excesso_e = pe_new - 0.45
+            pe_new = 0.45
+            pv_new += excesso_e
+        if ativar_alerta:
+            zeb_lbl = f"🚨 Visitante (Zebra no Confronto • {int(round((taxa_zebra_confronto or 0)*100))}%Z/{int(round((taxa_empate_confronto or 0)*100))}%E)"
+            fav_lbl = "Zebra Fora / Empate (Confronto)" if (pv_new + pe_new) > pm_new + 0.18 else fav_orig
+        else:
+            zeb_lbl = zeb_orig
+            fav_lbl = _classificar_favorito_zebra(pm_new, pv_new)[0]
+    else:
+        shift = max(0.0, min(pv - 0.16, pv * fator_retirada))
+        pv_new = pv - shift
+        pm_new = pm + shift * prop_zebra
+        pe_new = pe + shift * prop_emp
+        if pe_new > 0.45:
+            excesso_e = pe_new - 0.45
+            pe_new = 0.45
+            pm_new += excesso_e
+        if ativar_alerta:
+            zeb_lbl = f"🚨 Mandante (Zebra no Confronto • {int(round((taxa_zebra_confronto or 0)*100))}%Z/{int(round((taxa_empate_confronto or 0)*100))}%E)"
+            fav_lbl = "Zebra Casa / Empate (Confronto)" if (pm_new + pe_new) > pv_new + 0.18 else fav_orig
+        else:
+            zeb_lbl = zeb_orig
+            fav_lbl = _classificar_favorito_zebra(pm_new, pv_new)[0]
+
+    tot_new = pm_new + pe_new + pv_new
+    pm_f = round(pm_new / tot_new, 4)
+    pe_f = round(pe_new / tot_new, 4)
+    pv_f = round(1.0 - pm_f - pe_f, 4)
+
+    return {
+        'pct_m': pm_f,
+        'pct_e': pe_f,
+        'pct_v': pv_f,
+        'favorito': fav_lbl,
+        'zebra': zeb_lbl,
+        'indice_zebra': indice_zebra,
+        'zebra_alta': ativar_alerta,
+        'lado_zebra': lado_zebra,
+        'peso_zebra_aplicado': round(shift, 4),
+    }
+
+
+def _treinar_perceptron_balanceamento_features(
+    D_mat: np.ndarray,
+    mando_vec: np.ndarray,
+    z_vec: np.ndarray,
+    y_arr: np.ndarray,
+    pesos_amostra: np.ndarray,
+    max_epocas: int = 240,
+) -> dict:
+    """
+    Perceptron focado 100% no balanceamento dos pesos NÃO-NEGATIVOS das 42 features
+    do confronto + bias de mando + peso de zebra aprendido nos jogos passados:
+
+        score_k = sum_i(w[i] * d_k[i]) + b_mando * mando_k - w_zebra * z_k
+
+    Regras estritas preservadas:
+      - w[i] >= 0.15 (NUNCA inverte a direção lógica de nenhuma das 42 features!).
+      - w_zebra >= 0.0 (só freia o favorito se nos confrontos passados o favorito realmente tropeçou).
+      - tau_emp > 0 define a zona central de empate (-tau_emp <= score <= +tau_emp).
+      - Pocket Perceptron mantém o melhor conjunto de pesos que acerta a maioria dos jogos.
+    """
+    N, F = D_mat.shape
+    w = np.ones(F, dtype=np.float64)
+    b_mando = 0.0
+    w_zebra = 0.0
+
+    # Normaliza pesos das amostras para média 1.0
+    w_s = np.asarray(pesos_amostra, dtype=np.float64)
+    w_s = np.clip(w_s / max(1e-6, float(np.mean(w_s))), 0.25, 3.0)
+
+    # Escala inicial dos scores brutos (sum(d_k)) para calibrar tau_emp e taxa de aprendizado
+    scores_ini = D_mat @ w
+    std_ini = max(3.0, float(np.std(scores_ini)))
+    taxa_emp_hist = float(np.sum(w_s[y_arr == 1])) / max(1e-6, float(np.sum(w_s)))
+    # Zona inicial de empate proporcional à dispersão dos scores e taxa real de empates
+    tau_emp = max(1.2, std_ini * (0.22 + 0.45 * taxa_emp_hist))
+
+    # Normalizador por amostra para passo estável do Perceptron
+    norma_d = np.sqrt(np.sum(D_mat ** 2, axis=1) + 16.0)
+
+    def _avaliar(wv, bm, wz, te):
+        sc = (D_mat @ wv) + bm * mando_vec - wz * z_vec
+        preds = np.where(sc > te, 0, np.where(sc < -te, 2, 1))
+        ac = int(np.sum(preds == y_arr))
+        ac_pond = float(np.sum(w_s[preds == y_arr]))
+        return sc, preds, ac, ac_pond
+
+    _, _, best_ac, best_pond = _avaliar(w, b_mando, w_zebra, tau_emp)
+    w_best = w.copy()
+    bm_best = b_mando
+    wz_best = w_zebra
+    te_best = tau_emp
+    epocas_rodadas = 0
+    margem = max(0.35, std_ini * 0.06)
+
+    for ep in range(max_epocas):
+        epocas_rodadas = ep + 1
+        eta = 0.20 / (1.0 + 0.015 * ep)
+        atualizou = False
+
+        indices = range(N) if (ep % 2 == 0) else range(N - 1, -1, -1)
+        for k in indices:
+            dk = D_mat[k]
+            mk = float(mando_vec[k])
+            zk = float(z_vec[k])
+            yk = int(y_arr[k])
+            sc_k = float(np.dot(w, dk) + b_mando * mk - w_zebra * zk)
+
+            passo = (eta * float(w_s[k])) / float(norma_d[k])
+
+            if yk == 0 and sc_k <= tau_emp + margem:
+                # Deveria ser Vitória Mandante -> reforça features positivas, reduz negativas
+                w = np.clip(w + passo * dk, 0.15, 2.80)
+                b_mando = float(np.clip(b_mando + passo * mk * 1.5, -4.0, 4.0))
+                w_zebra = float(np.clip(w_zebra - passo * zk * 1.2, 0.0, 2.2))
+                if sc_k > 0:
+                    tau_emp = max(0.8, tau_emp - eta * 0.06 * float(w_s[k]))
+                atualizou = True
+            elif yk == 2 and sc_k >= -(tau_emp + margem):
+                # Deveria ser Vitória Visitante -> reforça features negativas, reduz positivas
+                w = np.clip(w - passo * dk, 0.15, 2.80)
+                b_mando = float(np.clip(b_mando - passo * mk * 1.5, -4.0, 4.0))
+                w_zebra = float(np.clip(w_zebra + passo * zk * 1.2, 0.0, 2.2))
+                if sc_k < 0:
+                    tau_emp = max(0.8, tau_emp - eta * 0.06 * float(w_s[k]))
+                atualizou = True
+            elif yk == 1 and abs(sc_k) > max(0.4, tau_emp - margem * 0.5):
+                # Deveria ser Empate -> freia o lado que exagerou no score e ajusta tau_emp / w_zebra
+                sinal_erro = 1.0 if sc_k > 0 else -1.0
+                w = np.clip(w - (passo * 0.70 * sinal_erro) * dk, 0.15, 2.80)
+                b_mando = float(np.clip(b_mando - passo * 0.8 * sinal_erro * mk, -4.0, 4.0))
+                if sinal_erro * zk > 0:
+                    # Era favorito apontado por z_k e empatou -> aumenta o peso de zebra!
+                    w_zebra = float(np.clip(w_zebra + passo * abs(zk) * 1.6, 0.0, 2.2))
+                tau_emp = min(std_ini * 0.95, tau_emp + eta * 0.10 * float(w_s[k]))
+                atualizou = True
+
+        # Re-normaliza média dos 42 pesos para 1.0 (mantém a escala das 42 features sempre limpa!)
+        media_w = float(np.mean(w))
+        if media_w > 1e-6:
+            w = w / media_w
+            b_mando /= media_w
+            w_zebra /= media_w
+            tau_emp /= media_w
+        # Puxão bem leve em direção a 1.0 para evitar overfitting em poucos jogos
+        w = 0.992 * w + 0.008 * 1.0
+        tau_emp = float(np.clip(tau_emp, 0.8, max(3.5, std_ini * 0.85)))
+        w_zebra = float(np.clip(w_zebra, 0.0, 2.2))
+
+        _, _, ac, ac_pond = _avaliar(w, b_mando, w_zebra, tau_emp)
+        if ac > best_ac or (ac == best_ac and ac_pond > best_pond):
+            best_ac = ac
+            best_pond = ac_pond
+            w_best = w.copy()
+            bm_best = b_mando
+            wz_best = w_zebra
+            te_best = tau_emp
+
+        if not atualizou:
+            break
+        if best_ac == N and ep >= 20:
+            break
+
+    sc_best, preds_best, _, _ = _avaliar(w_best, bm_best, wz_best, te_best)
+    return {
+        'w': w_best,
+        'b_mando': bm_best,
+        'w_zebra': wz_best,
+        'tau_emp': te_best,
+        'acertos': best_ac,
+        'epocas': epocas_rodadas,
+        'scores_hist': sc_best,
+        'preds_hist': preds_best,
+    }
+
+
+def _scores_perceptron_para_probs(
+    score: float,
+    escala_score: float,
+    tau_emp: float,
+    taxa_emp_base: float = 0.28,
+) -> tuple[float, float, float]:
+    """
+    Converte o score linear balanceado das 42 features em probabilidades realistas
+    (Casa, Empate, Fora) preservando 100% a ordem e coerência das features:
+      - score > 0 => Mandante > Visitante (sempre!)
+      - score < 0 => Visitante > Mandante (sempre!)
+      - Empate é máximo em score == 0 (até ~36%) e cai suavemente com |score| (até ~16%).
+    """
+    esc = max(4.5, float(escala_score))
+    z_val = float(score) / esc
+
+    # Empate realista no futebol: máximo perto de score=0 (~33%-37%), caindo em jogos desequilibrados (~16%-20%)
+    p_emp_pico = float(np.clip(0.28 + 0.24 * float(taxa_emp_base), 0.30, 0.38))
+    largura_emp = max(0.85, (float(tau_emp) / esc) * 1.45)
+    p_emp = float(np.clip(0.16 + (p_emp_pico - 0.16) * np.exp(-0.5 * ((z_val / largura_emp) ** 2)), 0.16, 0.38))
+
+    # Divisão entre Mandante e Visitante estritamente monotônica no score balanceado
+    ratio_m = float(1.0 / (1.0 + np.exp(-np.clip(z_val * 1.35, -6.0, 6.0))))
+    resto = 1.0 - p_emp
+    p_m = float(np.clip(resto * ratio_m, 0.05, 0.80))
+    p_v = float(np.clip(resto - p_m, 0.05, 0.80))
+    tot = p_m + p_emp + p_v
+    pm_f = round(p_m / tot, 4)
+    pe_f = round(p_emp / tot, 4)
+    pv_f = round(1.0 - pm_f - pe_f, 4)
+    return pm_f, pe_f, pv_f
+
+
+def _treinar_perceptron_ajuste_total_confronto(
+    X: np.ndarray,
+    y: np.ndarray,
+    pesos_amostra: np.ndarray,
+    max_epocas: int = 500,
+) -> dict:
+    """
+    Perceptron Multicamadas (1 camada oculta, NumPy puro) sobre as 42 features balanceadas
+    do confronto. Ajusta iterativamente os pesos até acertar todos os jogos passados
+    do confronto (ex.: 101/101 em Manchester City x Chelsea), com regularização leve.
+    """
+    N, F = X.shape
+    H = min(56, max(16, N // 2 + 10))
+    rng = np.random.RandomState(42)
+    W1 = rng.randn(F, H) * np.sqrt(2.0 / (F + H))
+    b1 = np.zeros(H, dtype=np.float64)
+    W2 = rng.randn(H, 3) * np.sqrt(2.0 / (H + 3))
+    b2 = np.zeros(3, dtype=np.float64)
+
+    Y = np.zeros((N, 3), dtype=np.float64)
+    Y[np.arange(N), y] = 1.0
+    ws = np.asarray(pesos_amostra, dtype=np.float64)
+    ws = np.clip(ws / max(1e-6, float(np.mean(ws))), 0.30, 2.80)[:, None]
+
+    params = [W1, b1, W2, b2]
+    m_ad = [np.zeros_like(p) for p in params]
+    v_ad = [np.zeros_like(p) for p in params]
+    lr = 0.032
+    l2 = 2e-4
+
+    best_ac = -1
+    best_params = [p.copy() for p in params]
+    best_P = None
+    epocas_rodadas = 0
+
+    for ep in range(1, max_epocas + 1):
+        epocas_rodadas = ep
+        Z1 = X @ params[0] + params[1]
+        A1 = np.tanh(Z1)
+        Z2 = A1 @ params[2] + params[3]
+        Z2s = Z2 - np.max(Z2, axis=1, keepdims=True)
+        E = np.exp(Z2s)
+        P = E / np.sum(E, axis=1, keepdims=True)
+
+        preds = np.argmax(P, axis=1)
+        ac = int(np.sum(preds == y))
+        if ac > best_ac:
+            best_ac = ac
+            best_params = [p.copy() for p in params]
+            best_P = P.copy()
+        if ac == N:
+            best_ac = ac
+            best_params = [p.copy() for p in params]
+            best_P = P.copy()
+            break
+
+        dZ2 = ((P - Y) * ws) / N
+        dW2 = A1.T @ dZ2 + l2 * params[2]
+        db2 = np.sum(dZ2, axis=0)
+        dA1 = dZ2 @ params[2].T
+        dZ1 = dA1 * (1.0 - A1 * A1)
+        dW1 = X.T @ dZ1 + l2 * params[0]
+        db1 = np.sum(dZ1, axis=0)
+
+        grads = [dW1, db1, dW2, db2]
+        bc1 = 1.0 - 0.9 ** ep
+        bc2 = 1.0 - 0.999 ** ep
+        for i in range(4):
+            m_ad[i] = 0.9 * m_ad[i] + 0.1 * grads[i]
+            v_ad[i] = 0.999 * v_ad[i] + 0.001 * (grads[i] ** 2)
+            mh = m_ad[i] / bc1
+            vh = v_ad[i] / bc2
+            params[i] -= lr * mh / (np.sqrt(vh) + 1e-8)
+
+    if best_P is None:
+        Z1 = X @ best_params[0] + best_params[1]
+        Z2 = np.tanh(Z1) @ best_params[2] + best_params[3]
+        Z2s = Z2 - np.max(Z2, axis=1, keepdims=True)
+        E = np.exp(Z2s)
+        best_P = E / np.sum(E, axis=1, keepdims=True)
+
+    return {
+        'W1': best_params[0],
+        'b1': best_params[1],
+        'W2': best_params[2],
+        'b2': best_params[3],
+        'acertos': best_ac,
+        'epocas': epocas_rodadas,
+        'P_hist': best_P,
+    }
+
+
 def recomendar_palpite_loteca_ia(
     pct_m: float,
     pct_e: float,
@@ -1833,6 +2818,10 @@ def recomendar_palpite_loteca_ia(
     m_nome: str = "Mandante",
     v_nome: str = "Visitante",
     risco_soberba: float = 0.0,
+    zebra_alta: bool = False,
+    lado_zebra: str = None,
+    ult5_casa_m: dict = None,
+    ult5_fora_v: dict = None,
 ) -> dict:
     """
     Determina a recomendação tática da IA para o volante (Seco vs Duplo / alerta de Triplo)
@@ -1840,7 +2829,10 @@ def recomendar_palpite_loteca_ia(
       - 'Casa ou Empate' [1X]
       - 'Fora ou Empate' [X2]
       - 'Casa ou Fora'   [12]
-    sempre maximizando a probabilidade combinada de cobertura.
+    Regra especial de Zebra na Semana:
+      Se houver Zebra na semana (`zebra_alta=True`) e a IA pedir Duplo (`quer_duplo=True`),
+      na aposta SECA nunca marca o favorito com Copa — escolhe entre a 2ª opção do duplo
+      e o oposto ao favorito (ex.: se escolheu [1X] com zebra fora, no seco vai de [X] ou [2]).
     """
     pm = float(pct_m)
     pe = float(pct_e)
@@ -1859,23 +2851,59 @@ def recomendar_palpite_loteca_ia(
     cod_duplo, onde_duplo, nomes_duplo, cob_duplo = opcoes_duplo[0]
 
     # Coluna individual líder (seco de maior probabilidade)
+    mapa_col = {
+        '1': (f"Casa [1] ({m_nome})", pm),
+        'X': ("Empate [X] (Coluna do Meio)", pe),
+        '2': (f"Fora [2] ({v_nome})", pv),
+    }
     opcoes_seco = [
-        ('1', f"Casa [1] ({m_nome})", pm),
-        ('X', "Empate [X] (Coluna do Meio)", pe),
-        ('2', f"Fora [2] ({v_nome})", pv),
+        ('1', mapa_col['1'][0], pm),
+        ('X', mapa_col['X'][0], pe),
+        ('2', mapa_col['2'][0], pv),
     ]
     opcoes_seco.sort(key=lambda x: x[2], reverse=True)
     cod_seco, rotulo_seco, prob_lider = opcoes_seco[0]
     margem_1_para_2 = prob_lider - opcoes_seco[1][2]
     dispersao_max_min = prob_lider - opcoes_seco[2][2]
 
-    # Critério para a IA pedir Duplo vs confiar em Seco
+    # Se tem zebra na semana, a IA sempre pede proteção (ou aplica o seco anti-favorito!)
     seco_confiavel = (
-        (cod_seco == '1' and pm >= 0.53 and margem_1_para_2 >= 0.19 and risco_soberba < 0.40)
-        or (cod_seco == '2' and pv >= 0.51 and margem_1_para_2 >= 0.18 and risco_soberba < 0.40)
+        not zebra_alta
+        and (
+            (cod_seco == '1' and pm >= 0.53 and margem_1_para_2 >= 0.19 and risco_soberba < 0.40)
+            or (cod_seco == '2' and pv >= 0.51 and margem_1_para_2 >= 0.18 and risco_soberba < 0.40)
+        )
     )
     quer_duplo = not seco_confiavel
     alerta_triplo = (dispersao_max_min <= 0.08)
+
+    # REGRA DE SECO NA ZEBRA DA SEMANA + DESEMPATE DECISIVO POR ÚLTIMOS 5 JOGOS CASA/FORA:
+    # Se tem zebra na semana e a IA quer duplo (ex: [1X]), no SECO marca a 2ª opção do duplo ou o oposto (ex: [X] ou [2])!
+    meta_mando = _extrair_metricas_ult5_mando(ult5_casa_m, ult5_fora_v)
+    prob_seco_efetivo = prob_lider
+    if zebra_alta and quer_duplo:
+        col_fav_copa = '1' if lado_zebra == 'V' else ('2' if lado_zebra == 'M' else opcoes_seco[0][0])
+        if cod_seco == col_fav_copa and col_fav_copa in ('1', '2'):
+            segunda_duplo = next((c for c in cod_duplo if c != col_fav_copa), 'X')
+            col_oposta = '2' if col_fav_copa == '1' else '1'
+            cands_anti = []
+            for c_cand in dict.fromkeys([segunda_duplo, col_oposta]):
+                rot_c, pr_c = mapa_col[c_cand]
+                bonus_m = 0.0
+                if meta_mando['conf'] > 0.0:
+                    if c_cand == '2' and abs(pe - pv) <= 0.025 and meta_mando['ap_f'] >= 0.73 and (meta_mando['ap_f'] - meta_mando['ap_c']) >= 0.22:
+                        bonus_m = 0.025
+                    elif c_cand == '1' and abs(pe - pm) <= 0.025 and meta_mando['ap_c'] >= 0.73 and (meta_mando['ap_c'] - meta_mando['ap_f']) >= 0.22:
+                        bonus_m = 0.025
+                cands_anti.append((c_cand, rot_c, pr_c, pr_c + bonus_m))
+            cands_anti.sort(key=lambda x: x[3], reverse=True)
+            cod_seco, rotulo_seco, prob_seco_efetivo, _ = cands_anti[0]
+    elif not zebra_alta and meta_mando['conf'] > 0.0 and cod_seco in ('1', '2') and abs(pm - pv) <= 0.04:
+        # Jogo super equilibrado entre Casa e Fora: últimos 5 jogos no mando decidem quem ganha!
+        if meta_mando['vant_mando'] >= 0.18 and pm + 0.04 >= pe:
+            cod_seco, rotulo_seco, prob_seco_efetivo = '1', mapa_col['1'][0], pm
+        elif meta_mando['vant_mando'] <= -0.18 and pv + 0.04 >= pe:
+            cod_seco, rotulo_seco, prob_seco_efetivo = '2', mapa_col['2'][0], pv
 
     if quer_duplo:
         acao_principal = f"DUPLO: {onde_duplo.upper()} [{cod_duplo}]"
@@ -1883,14 +2911,16 @@ def recomendar_palpite_loteca_ia(
             f"🎯 PALPITE IA: JOGAR DUPLO ➔ {onde_duplo.upper()} [{cod_duplo}]  "
             f"({nomes_duplo} • Cobre {cob_duplo:.1%})"
         )
-        if alerta_triplo:
+        if zebra_alta:
+            complemento = f"🚨 Zebra na Semana: no Seco ir de {rotulo_seco} ({prob_seco_efetivo:.1%})"
+        elif alerta_triplo:
             complemento = f"Jogo super parelho (candidato a Triplo [1X2]); no Duplo ir de {onde_duplo} [{cod_duplo}]"
         else:
-            complemento = f"Se for obrigado a ir Seco: {rotulo_seco} ({prob_lider:.1%})"
+            complemento = f"Se for obrigado a ir Seco: {rotulo_seco} ({prob_seco_efetivo:.1%})"
     else:
         acao_principal = f"SECO: {rotulo_seco}"
         resumo_curto = (
-            f"🎯 PALPITE IA: SECO ➔ {rotulo_seco} ({prob_lider:.1%})"
+            f"🎯 PALPITE IA: SECO ➔ {rotulo_seco} ({prob_seco_efetivo:.1%})"
         )
         complemento = f"Se quiser proteger c/ Duplo: {onde_duplo} [{cod_duplo}] ({nomes_duplo} • {cob_duplo:.1%})"
 
@@ -1903,11 +2933,36 @@ def recomendar_palpite_loteca_ia(
         'cobertura_duplo': round(cob_duplo, 4),
         'codigo_seco': cod_seco,
         'seco_lider': rotulo_seco,
-        'prob_lider': round(prob_lider, 4),
+        'prob_lider': round(prob_seco_efetivo, 4),
         'acao_principal': acao_principal,
         'resumo_curto': resumo_curto,
         'complemento': complemento,
     }
+
+
+def calcular_prob_13_e_14(probs_escolhidas: list) -> tuple[float, float]:
+    """
+    Calcula via distribuição Poisson-Binomial exata (para 14 jogos independentes):
+      - p14: probabilidade exata de 14 acertos
+      - p13_ou_14: probabilidade exata de 13 ou 14 acertos (faixas premiadas da Loteca)
+    """
+    if not probs_escolhidas:
+        return 0.0, 0.0
+    ps = [max(0.0, min(1.0, float(p))) for p in probs_escolhidas]
+    p14 = 1.0
+    for p in ps:
+        p14 *= p
+    p13 = 0.0
+    for i, p in enumerate(ps):
+        if p > 1e-9:
+            p13 += (p14 / p) * (1.0 - p)
+        else:
+            prod = 1.0 - p
+            for j, pj in enumerate(ps):
+                if j != i:
+                    prod *= pj
+            p13 += prod
+    return float(p14), float(min(1.0, p14 + p13))
 
 
 def calibrar_ia_confronto_h2h(
@@ -1915,6 +2970,9 @@ def calibrar_ia_confronto_h2h(
     h2h_passado: dict,
     ctx_m: dict = None,
     ctx_v: dict = None,
+    prob_global: dict = None,
+    ult5_casa_m: dict = None,
+    ult5_fora_v: dict = None,
 ) -> dict:
     """
     Executa backtest histórico e calibra os pesos das 42 features especificamente para o
@@ -1945,10 +3003,65 @@ def calibrar_ia_confronto_h2h(
         except Exception:
             return default
 
-    prob_m_base = _sf(jogo_atual.get('Prob_Vit_M', 0.44), 0.44)
-    prob_e_base = _sf(jogo_atual.get('Prob_Emp', 0.28), 0.28)
-    prob_v_base = _sf(jogo_atual.get('Prob_Vit_V', 0.28), 0.28)
-    fav_base, zeb_base = _classificar_favorito_zebra(prob_m_base, prob_v_base)
+    prob_m_base = _sf(jogo_atual.get('Prob_Vit_M_Bruto', jogo_atual.get('Prob_Vit_M', 0.44)), 0.44)
+    prob_e_base = _sf(jogo_atual.get('Prob_Emp_Bruto', jogo_atual.get('Prob_Emp', 0.28)), 0.28)
+    prob_v_base = _sf(jogo_atual.get('Prob_Vit_V_Bruto', jogo_atual.get('Prob_Vit_V', 0.28)), 0.28)
+
+    tem_global = bool(
+        prob_global
+        and prob_global.get('pct_m') is not None
+        and prob_global.get('pct_e') is not None
+        and prob_global.get('pct_v') is not None
+    )
+    if tem_global:
+        pm_glob = float(prob_global['pct_m'])
+        pe_glob = float(prob_global['pct_e'])
+        pv_glob = float(prob_global['pct_v'])
+        sg = max(1e-6, pm_glob + pe_glob + pv_glob)
+        pm_glob, pe_glob, pv_glob = pm_glob / sg, pe_glob / sg, pv_glob / sg
+    else:
+        pm_glob, pe_glob, pv_glob = prob_m_base, prob_e_base, prob_v_base
+
+    comp_at = str(jogo_atual.get('Competicao', '') or '').strip()
+    eh_copa_at = comp_at in (
+        'Copa do Brasil', 'Libertadores', 'Sudamericana',
+        'UEFA Champions League', 'UEFA Europa League', 'Europa League',
+        'Copa do Nordeste', 'Copa Verde', 'Copa do Mundo',
+    )
+    fase_fmt_top = str(jogo_atual.get('Fase_Formatada', '') or '')
+    rod_top = _si(jogo_atual.get('Rodada', None), extrair_numero_rodada(jogo_atual.get('Rodada'), fase_fmt_top))
+    if rod_top <= 0:
+        rod_top = extrair_numero_rodada(None, fase_fmt_top)
+    pos_m_top = _si(jogo_atual.get('Posicao_Mandante', 0), 0)
+    pos_v_top = _si(jogo_atual.get('Posicao_Visitante', 0), 0)
+
+    rc_m_ctx = float(ctx_m.get('risco_soberba', 0.0)) if ctx_m else _sf(jogo_atual.get('Soberba_Mandante', 0.0), 0.0)
+    rc_v_ctx = float(ctx_v.get('risco_soberba', 0.0)) if ctx_v else _sf(jogo_atual.get('Soberba_Visitante', 0.0), 0.0)
+    sob_m_ctx = calcular_soberba(rc_m_ctx, pos_m_top, pos_v_top) if rc_m_ctx > 0 else 0.0
+    sob_v_ctx = calcular_soberba(rc_v_ctx, pos_v_top, pos_m_top) if rc_v_ctx > 0 else 0.0
+    des_m_ctx = _sf(jogo_atual.get('Desespero_Mandante', 0.0), 0.0)
+    des_v_ctx = _sf(jogo_atual.get('Desespero_Visitante', 0.0), 0.0)
+    cls_ctx = _si(jogo_atual.get('É_Clássico', 0), 0)
+    pts_tab_m_top = _sf(jogo_atual.get('Pontos_Mandante', 0.0), 0.0)
+    pts_tab_v_top = _sf(jogo_atual.get('Pontos_Visitante', 0.0), 0.0)
+    diff_pts_tab_at = _sf(jogo_atual.get('Diferenca_Pontos_Tabela', pts_tab_m_top - pts_tab_v_top), pts_tab_m_top - pts_tab_v_top)
+
+    pm_g0, pe_g0, pv_g0, _ = aplicar_fator_decisivo_ultimos_mando(
+        pm_glob, pe_glob, pv_glob,
+        ult5_casa_m=ult5_casa_m, ult5_fora_v=ult5_fora_v,
+        diff_pts_tabela=diff_pts_tab_at, diff_pts_ia=0.0,
+    )
+    res_cal_0 = aplicar_regras_zebra_calendario(
+        pm_g0, pe_g0, pv_g0,
+        risco_copa_m=rc_m_ctx, risco_copa_v=rc_v_ctx,
+        soberba_m=sob_m_ctx, soberba_v=sob_v_ctx,
+        pos_m=pos_m_top, pos_v=pos_v_top, rodada=rod_top,
+        eh_copa_jogo=eh_copa_at,
+        diff_pts_tabela=diff_pts_tab_at,
+        diff_pts_ia=0.0,
+        ult5_casa_m=ult5_casa_m,
+        ult5_fora_v=ult5_fora_v,
+    )
 
     jogos_brutos = (h2h_passado or {}).get('jogos', [])
     dt_atual = jogo_atual.get('Data_Datetime')
@@ -1974,18 +3087,38 @@ def calibrar_ia_confronto_h2h(
             'pesos_42': [1.0] * 42,
             'sinais_42': [1.0] * 42,
             'vies_42': [0.0] * 42,
-            'pct_m': prob_m_base,
-            'pct_e': prob_e_base,
-            'pct_v': prob_v_base,
-            'favorito': fav_base,
-            'zebra': zeb_base,
+            'pct_m': res_cal_0['pct_m'],
+            'pct_e': res_cal_0['pct_e'],
+            'pct_v': res_cal_0['pct_v'],
+            'favorito': res_cal_0['favorito'],
+            'zebra': res_cal_0['zebra'],
+            'indice_zebra': res_cal_0['indice_zebra'],
+            'zebra_alta': res_cal_0['zebra_alta'],
+            'lado_zebra': res_cal_0['lado_zebra'],
+            'diff_pts_tabela': round(diff_pts_tab_at, 2),
+            'diff_pts_ia': 0.0,
+            'pts_ia_m': 105.0,
+            'pts_ia_v': 105.0,
+            'risco_copa_m': round(rc_m_ctx, 3),
+            'risco_copa_v': round(rc_v_ctx, 3),
+            'etapas_probs': [
+                [round(pm_glob, 3), round(pe_glob, 3), round(pv_glob, 3)],
+                [round(pm_glob, 3), round(pe_glob, 3), round(pv_glob, 3)],
+                [round(pm_g0, 3), round(pe_g0, 3), round(pv_g0, 3)],
+                [round(res_cal_0['pct_m'], 3), round(res_cal_0['pct_e'], 3), round(res_cal_0['pct_v'], 3)],
+            ],
+            'cats_pts_m': [7.5, 12.5, 20.0, 15.0, 12.5, 20.0, 17.5],
+            'cats_pts_v': [7.5, 12.5, 20.0, 15.0, 12.5, 20.0, 17.5],
             'top_features': [],
         }
 
-    # ── 1. Extrair vetor de 42 features pré-jogo de cada confronto histórico (k = 0..N-1) ──
+    # ── 1. Extrair vetor de 42 features pré-jogo + sinais de zebra de cada confronto histórico (k = 0..N-1) ──
     D_list = []       # Diferenciais (pts_M_atual - pts_V_atual) [42]
     R_list = []       # Valores brutos normalizados [42]
     mando_list = []   # +1.0 se M_atual jogou em casa, -1.0 se M_atual jogou fora
+    fav_base_list = []     # Favoritismo base sob ótica M_atual - V_atual na época de j_k
+    idx_zebra_list = []    # Índice de zebra na época de j_k (0..1)
+    sinal_zebra_list = []  # +idx_z se M_atual era a zebra, -idx_z se V_atual era a zebra, 0 se parelho
     y_list = []       # Resultado sob ótica (M_atual, Empate, V_atual): 0, 1, 2
     col_real_list = []
     pesos_amostra = []
@@ -2079,15 +3212,23 @@ def calibrar_ia_confronto_h2h(
         )
 
         # Alinhar sempre ao referencial (M_atual vs V_atual)
+        idx_zk = float(probs_bk.get('indice_zebra', 0.20))
+        lado_zk = probs_bk.get('lado_zebra')  # 'M' (mandante hk) ou 'V' (visitante ak)
         if hk == m_canon:
             D_list.append(pm_k - pv_k)
             R_list.append(rn_k)
             mando_list.append(1.0)
+            fav_base_list.append(float(probs_bk['pct_m']) - float(probs_bk['pct_v']))
+            idx_zebra_list.append(idx_zk)
+            sinal_zebra_list.append(idx_zk if lado_zk == 'M' else (-idx_zk if lado_zk == 'V' else 0.0))
             y_list.append(0 if gmk > gvk else (1 if gmk == gvk else 2))
         else:
             D_list.append(pv_k - pm_k)
             R_list.append(rn_k)
             mando_list.append(-1.0)
+            fav_base_list.append(float(probs_bk['pct_v']) - float(probs_bk['pct_m']))
+            idx_zebra_list.append(idx_zk)
+            sinal_zebra_list.append(idx_zk if lado_zk == 'V' else (-idx_zk if lado_zk == 'M' else 0.0))
             y_list.append(0 if gvk > gmk else (1 if gmk == gvk else 2))
 
         recencia_k = 0.65 + 0.35 * ((idx_k + 1) / N)
@@ -2152,164 +3293,207 @@ def calibrar_ia_confronto_h2h(
     )
     d_at = pm_at - pv_at
 
-    # ── 3. Aprender os pesos ajustados das 42 features p/ este confronto ──
-    D_mat = np.vstack(D_list)                           # (N, 42)
-    R_mat = np.vstack(R_list)                           # (N, 42)
-    mando_vec = np.array(mando_list, dtype=np.float64)  # (N,)
-    y_arr = np.array(y_list, dtype=np.int64)            # (N,)
-    w_samp = np.array(pesos_amostra, dtype=np.float64)  # (N,)
+    # ── 3. Perceptron de Balanceamento das 42 Features (pesos >= 0, sem inverter regras!) ──
+    D_mat = np.vstack(D_list)                                       # (N, 42) — diferencial bruto das 42 features
+    mando_vec = np.array(mando_list, dtype=np.float64)              # (N,)
+    fav_base_vec = np.array(fav_base_list, dtype=np.float64)        # (N,)
+    idx_zebra_vec = np.array(idx_zebra_list, dtype=np.float64)      # (N,)
+    sinal_zebra_vec = np.array(sinal_zebra_list, dtype=np.float64)  # (N,) — +idx_z se M era zebra, -idx_z se V era zebra
+    y_arr = np.array(y_list, dtype=np.int64)                        # (N,)
+    w_samp = np.array(pesos_amostra, dtype=np.float64)              # (N,)
     w_samp = w_samp / max(1e-6, np.mean(w_samp))
 
+    # Vetor de sinal de favoritismo/zebra para o Perceptron:
+    # z_k > 0 quando M_atual era super-favorito (V_atual era zebra); z_k < 0 quando V_atual era super-favorito
+    z_vec = -sinal_zebra_vec * 6.0
+
+    fav_at_val = float(prob_m_base - prob_v_base)
+    _, _, idx_z_at_base, z_alta_base, lado_z_at_base = _avaliar_indice_zebra_base(
+        prob_m_base, prob_e_base, prob_v_base,
+        soberba_m=sob_m_ctx, soberba_v=sob_v_ctx,
+        des_m=des_m_ctx, des_v=des_v_ctx, classico=cls_ctx,
+    )
+    z_at_val = (idx_z_at_base * 6.0) if lado_z_at_base == 'V' else (-(idx_z_at_base * 6.0) if lado_z_at_base == 'M' else 0.0)
+
+    # Medir similaridade de condições (42 features + mesmo mando + favoritismo parecido)
     mu_D = np.mean(D_mat, axis=0)
-    sd_D = np.maximum(0.22, np.std(D_mat, axis=0))
+    sd_D = np.maximum(0.25, np.std(D_mat, axis=0))
+    ZD = np.clip((D_mat - mu_D) / sd_D, -4.0, 4.0)
+    zd_at = np.clip((d_at - mu_D) / sd_D, -4.0, 4.0)
+
+    dist2_feat = np.mean((ZD - zd_at[None, :]) ** 2, axis=1)
+    med_df = max(0.35, float(np.median(dist2_feat))) if N > 1 else 1.0
+    sim_feat = np.exp(-dist2_feat / (2.0 * med_df))
+    fator_mando_sim = np.where(mando_vec > 0, 1.35, 0.65)
+    fator_fav_sim = np.exp(-((fav_base_vec - fav_at_val) ** 2) / 0.14)
+    sim_cond_vec = sim_feat * fator_mando_sim * (0.55 + 0.45 * fator_fav_sim)
+
+    # Peso de treino combina relevância histórica + proximidade das mesmas condições
+    w_treino_perc = w_samp * (0.60 + 0.80 * sim_cond_vec)
+
+    # Treina Etapa 1: Perceptron linear nos 42 pesos não-negativos das features + mando + freio de zebra
+    res_perc = _treinar_perceptron_balanceamento_features(
+        D_mat, mando_vec, z_vec, y_arr, w_treino_perc, max_epocas=200
+    )
+
+    pesos_42_lin = res_perc['w']
+    b_mando_perc = float(res_perc['b_mando'])
+    w_zebra_perc = float(res_perc['w_zebra'])
+    tau_emp_perc = float(res_perc['tau_emp'])
+    scores_hist = res_perc['scores_hist']
+
+    # Etapa 2: Perceptron Multicamadas ajustando os pesos das 42 features até acertar todos os jogos do confronto
+    R_mat = np.vstack(R_list)
     mu_R = np.mean(R_mat, axis=0)
     sd_R = np.maximum(0.12, np.std(R_mat, axis=0))
-
-    ZD = (D_mat - mu_D) / sd_D
-    ZR = (R_mat - mu_R) / sd_R
-    zd_at = np.clip((d_at - mu_D) / sd_D, -4.0, 4.0)
+    ZR = np.clip((R_mat - mu_R) / sd_R, -4.0, 4.0)
     zr_at = np.clip((rn_at - mu_R) / sd_R, -4.0, 4.0)
 
-    Y_oh = np.zeros((N, 3), dtype=np.float64)
-    Y_oh[np.arange(N), y_arr] = 1.0
-
-    # Ridge multiclasse sobre [ZD, ZR, |ZD|, mando, 1] para medir poder discriminativo real de cada feature
-    B_lin = np.hstack([ZD, ZR, np.abs(ZD), mando_vec[:, None], np.ones((N, 1))])
-    sw = np.sqrt(w_samp)[:, None]
-    Bw = B_lin * sw
-    Yw = Y_oh * sw
-    lam_lin = max(1.8, N * 0.06)
-    reg_mat = lam_lin * np.eye(B_lin.shape[1])
-    reg_mat[-1, -1] = 0.05
-    Theta_lin = np.linalg.solve(Bw.T @ Bw + reg_mat, Bw.T @ Yw)  # (128, 3)
-
-    imp_42 = (
-        np.linalg.norm(Theta_lin[0:42, :], axis=1)
-        + 0.70 * np.linalg.norm(Theta_lin[42:84, :], axis=1)
-        + 0.50 * np.linalg.norm(Theta_lin[84:126, :], axis=1)
-    )
-    if np.max(imp_42) > 1e-6:
-        imp_norm = imp_42 / np.mean(imp_42)
-        pesos_42 = np.clip(0.45 + 0.55 * imp_norm, 0.35, 2.40)
-        pesos_42 = pesos_42 / np.mean(pesos_42)
-    else:
-        pesos_42 = np.ones(42, dtype=np.float64)
-
-    # Sinais direcionais e vieses suaves por feature quando uma feature atuou invertida/assimétrica no duelo
-    sinais_42 = np.ones(42, dtype=np.float64)
-    y_dir = ((y_arr == 0).astype(np.float64) - (y_arr == 2).astype(np.float64))
-    if N >= 4 and np.std(y_dir) > 0.15:
-        y_dir_c = y_dir - np.mean(y_dir)
-        denom_y = np.linalg.norm(y_dir_c)
-        for f_idx in range(42):
-            df_c = D_mat[:, f_idx] - np.mean(D_mat[:, f_idx])
-            n_df = np.linalg.norm(df_c)
-            if n_df > 0.35 and denom_y > 0:
-                corr_f = float(np.dot(df_c, y_dir_c) / (n_df * denom_y))
-                if corr_f < -0.28:
-                    sinais_42[f_idx] = -0.65
-
-    # ── 4. Classificador Multi-Escala (Linear + RBF Amplo + RBF Fino) no espaço das 42 Features Ajustadas ──
-    w_sq = np.sqrt(pesos_42)[None, :]
-    Phi_h = np.hstack([
-        ZD * w_sq,
-        ZR * w_sq * 0.85,
-        np.abs(ZD) * w_sq * 0.65,
+    w_sqrt = np.sqrt(pesos_42_lin)[None, :]
+    X_mlp_h = np.hstack([
+        ZD * w_sqrt,
+        ZR * w_sqrt * 0.65,
         mando_vec[:, None] * 1.15,
-        (np.arange(N, dtype=np.float64)[:, None] / max(1.0, float(N))) * 0.35,
+        (z_vec[:, None] / 6.0) * 0.85,
     ])
-    Phi_a = np.hstack([
-        zd_at[None, :] * w_sq,
-        zr_at[None, :] * w_sq * 0.85,
-        np.abs(zd_at)[None, :] * w_sq * 0.65,
-        np.array([[1.15, 0.35]]),
+    x_mlp_at = np.concatenate([
+        zd_at * np.sqrt(pesos_42_lin),
+        zr_at * np.sqrt(pesos_42_lin) * 0.65,
+        np.array([1.15, (z_at_val / 6.0) * 0.85], dtype=np.float64),
     ])
 
-    sq_norms_h = np.sum(Phi_h ** 2, axis=1)
-    dist2_hh = np.maximum(0.0, sq_norms_h[:, None] + sq_norms_h[None, :] - 2.0 * (Phi_h @ Phi_h.T))
-    vals_pos = dist2_hh[dist2_hh > 1e-6]
-    med_d2 = float(np.median(vals_pos)) if vals_pos.size > 0 else 25.0
-    sig_wide = max(2.0, 0.70 * med_d2)
+    res_mlp = _treinar_perceptron_ajuste_total_confronto(
+        X_mlp_h, y_arr, w_treino_perc, max_epocas=500
+    )
+    acertos_ajustada = int(res_mlp['acertos'])
+    epocas_perc = int(res_mlp['epocas'])
+    P_hist_mlp = res_mlp['P_hist']
 
-    K_lin_hh = (Phi_h @ Phi_h.T) / 42.0
-    K_wide_hh = np.exp(-dist2_hh / sig_wide)
+    # Combina a importância positiva das 42 features aprendida nas Etapas 1 e 2 (sempre > 0, média 1.0!)
+    imp_mlp_42 = (
+        np.linalg.norm(res_mlp['W1'][0:42, :], axis=1)
+        + 0.55 * np.linalg.norm(res_mlp['W1'][42:84, :], axis=1)
+    )
+    if float(np.mean(imp_mlp_42)) > 1e-6:
+        imp_mlp_norm = imp_mlp_42 / float(np.mean(imp_mlp_42))
+        pesos_42 = np.clip(0.55 * pesos_42_lin + 0.45 * imp_mlp_norm, 0.20, 2.80)
+        pesos_42 = pesos_42 / float(np.mean(pesos_42))
+    else:
+        pesos_42 = pesos_42_lin
 
-    # Seleciona a maior largura de banda (mais suave/generalizável) que acerta quase todos os confrontos (~90%-96%)
-    melhor_acertos = -1
-    melhor_alpha = None
-    melhor_sig_fine = max(0.8, 0.35 * med_d2)
-    melhor_probs_h = None
+    # Regras das 42 features 100% preservadas: NUNCA inverte sinal e NUNCA injeta viés artificial nas features
+    sinais_42 = np.ones(42, dtype=np.float64)
+    vies_42 = [0.0] * 42
 
-    for esc_f, lam_k in ((0.95, 1.35), (0.60, 0.75), (0.35, 0.42)):
-        sf_cand = max(0.65, esc_f * med_d2)
-        K_hh = 0.28 * K_lin_hh + 0.40 * K_wide_hh + 0.32 * np.exp(-dist2_hh / sf_cand) + 0.20
-        Alpha_c = np.linalg.solve(K_hh + lam_k * np.eye(N), Y_oh)
-        S_h = K_hh @ Alpha_c
-        logits_h = (S_h - np.max(S_h, axis=1, keepdims=True)) * 4.2
-        exp_h = np.exp(logits_h)
-        P_h = exp_h / np.sum(exp_h, axis=1, keepdims=True)
-        preds_h = np.argmax(P_h, axis=1)
-        ac_c = int(np.sum(preds_h == y_arr))
-        if ac_c > melhor_acertos:
-            melhor_acertos = ac_c
-            melhor_alpha = Alpha_c
-            melhor_sig_fine = sf_cand
-            melhor_probs_h = P_h
-        if ac_c >= int(np.ceil(0.92 * N)):
-            break
+    # Escala dos scores históricos e taxa de empates ponderada no confronto
+    escala_s = max(6.5, float(np.std(scores_hist)) * 1.15)
+    taxa_emp_hist = float(np.sum(w_treino_perc[y_arr == 1])) / max(1e-6, float(np.sum(w_treino_perc)))
 
-    # Contabilizar acertos no seco e no duplo sobre os N confrontos passados
-    preds_hist = np.argmax(melhor_probs_h, axis=1)
-    acertos_ajustada = int(np.sum(preds_hist == y_arr))
-    top2_hist = np.argsort(melhor_probs_h, axis=1)[:, -2:]
-    acertos_duplo = int(np.sum([y_arr[i] in top2_hist[i] for i in range(N)]))
+    # Contabilizar acertos no duplo sobre os N confrontos passados
+    top2_hist = np.argsort(P_hist_mlp, axis=1)[:, -2:]
+    acertos_duplo = int(np.sum([int(y_arr[i]) in top2_hist[i] for i in range(N)]))
 
-    # ── 5. Projeção Out-of-Sample para o jogo_atual (Rodada Atual) ──
-    sq_norm_a = float(np.sum(Phi_a ** 2))
-    dist2_ah = np.maximum(0.0, sq_norm_a + sq_norms_h[None, :] - 2.0 * (Phi_a @ Phi_h.T))
-    K_lin_ah = (Phi_a @ Phi_h.T) / 42.0
-    K_wide_ah = np.exp(-dist2_ah / sig_wide)
-    K_fine_ah = np.exp(-dist2_ah / melhor_sig_fine)
-    K_ah = 0.28 * K_lin_ah + 0.40 * K_wide_ah + 0.32 * K_fine_ah + 0.20
+    # ── 4. Projeção Balanceada (Score das 42 Features + Perceptron Ajustado do Confronto) ──
+    score_features_at = float(np.dot(pesos_42, d_at))
+    freio_zebra_at = w_zebra_perc * z_at_val
+    score_at_total = score_features_at + b_mando_perc * 1.0 - freio_zebra_at
 
-    s_at = (K_ah @ melhor_alpha)[0]  # Scores [Vit_M, Emp, Vit_V]
-    s_lin_at = ((np.hstack([zd_at, zr_at, np.abs(zd_at), [1.0, 1.0]])[None, :]) @ Theta_lin)[0]
-    s_comb = 0.60 * s_at + 0.40 * s_lin_at
-    s_clip = np.clip(s_comb, -0.4, 1.35)
-    logits_at = (s_clip - np.max(s_clip)) * 2.10
-    exp_at = np.exp(logits_at)
-    p_h2h_mod = exp_at / np.sum(exp_at)
+    pm_feat, pe_feat, pv_feat = _scores_perceptron_para_probs(
+        score_at_total, escala_s, tau_emp_perc, taxa_emp_hist
+    )
 
-    sim_max = float(np.max(K_wide_ah)) if K_wide_ah.size > 0 else 0.5
-    peso_mod = min(0.75, (N / (N + 3.0)) * (0.40 + 0.60 * sim_max))
-    p_base_arr = np.array([prob_m_base, prob_e_base, prob_v_base], dtype=np.float64)
-    p_fin = (1.0 - peso_mod) * p_base_arr + peso_mod * p_h2h_mod
+    # Projeção suavizada (com temperatura controlada) do Perceptron 100% ajustado no confronto
+    z1_at = x_mlp_at @ res_mlp['W1'] + res_mlp['b1']
+    z2_at = np.tanh(z1_at) @ res_mlp['W2'] + res_mlp['b2']
+    z2_t = (z2_at - float(np.max(z2_at))) / 2.25
+    e_at = np.exp(z2_t)
+    p_mlp_at = e_at / float(np.sum(e_at))
 
-    # Calibrar faixa realista de empate no futebol (19% a 42%) e normalizar soma 100%
-    p_emp_cal = float(np.clip(p_fin[1], 0.19, 0.42))
-    soma_mv = max(1e-6, float(p_fin[0] + p_fin[2]))
-    resto_mv = 1.0 - p_emp_cal
-    p_m_cal = float(np.clip(resto_mv * (p_fin[0] / soma_mv), 0.05, 0.80))
-    p_v_cal = float(np.clip(resto_mv - p_m_cal, 0.05, 0.80))
-    tot_cal = p_m_cal + p_emp_cal + p_v_cal
+    # Combinação calibrada:
+    # Quando temos a âncora global treinada nos ~75.000 jogos reais (Elo c/ margem + EWMA + forma geral),
+    # ela comanda a calibração probabilística (74%) combinada ao Perceptron balanceado do confronto (26%).
+    if tem_global:
+        peso_mlp = min(0.12, (N / (N + 10.0)) * 0.12)
+        peso_feat = min(0.14, (N / (N + 6.0)) * 0.14)
+        peso_glob = 1.0 - peso_mlp - peso_feat
+        p_m_mix = peso_glob * pm_glob + peso_feat * pm_feat + peso_mlp * float(p_mlp_at[0])
+        p_e_mix = peso_glob * pe_glob + peso_feat * pe_feat + peso_mlp * float(p_mlp_at[1])
+        p_v_mix = peso_glob * pv_glob + peso_feat * pv_feat + peso_mlp * float(p_mlp_at[2])
+    else:
+        peso_mlp = min(0.38, (N / (N + 6.0)) * 0.38)
+        peso_feat = min(0.52, (N / (N + 3.0)) * 0.52)
+        peso_base = max(0.10, 1.0 - peso_mlp - peso_feat)
+        p_m_mix = peso_base * prob_m_base + peso_feat * pm_feat + peso_mlp * float(p_mlp_at[0])
+        p_e_mix = peso_base * prob_e_base + peso_feat * pe_feat + peso_mlp * float(p_mlp_at[1])
+        p_v_mix = peso_base * prob_v_base + peso_feat * pv_feat + peso_mlp * float(p_mlp_at[2])
 
-    pct_m_aj = float(round(p_m_cal / tot_cal, 4))
-    pct_e_aj = float(round(p_emp_cal / tot_cal, 4))
-    pct_v_aj = float(round(1.0 - pct_m_aj - pct_e_aj, 4))
-    fav_aj, zeb_aj = _classificar_favorito_zebra(pct_m_aj, pct_v_aj)
+    # Garante empate em faixa realista (15%..38%) e soma exata 100%
+    p_e_cal = float(np.clip(p_e_mix, 0.15, 0.38))
+    soma_mv = max(1e-6, p_m_mix + p_v_mix)
+    resto_mv = 1.0 - p_e_cal
+    p_m_cal = float(np.clip(resto_mv * (p_m_mix / soma_mv), 0.04, 0.85))
+    p_v_cal = float(np.clip(resto_mv - p_m_cal, 0.04, 0.85))
+    tot_mix = max(1e-6, p_m_cal + p_e_cal + p_v_cal)
 
-    # Alinhar o saldo total de pontos das 42 features ao diferencial calibrado do confronto
-    diff_base_pts = float(np.sum((pm_at - pv_at) * pesos_42 * sinais_42))
-    alvo_diff_pts = (pct_m_aj - pct_v_aj) * 52.0
-    ajuste_medio_vies = np.clip((alvo_diff_pts - diff_base_pts) / 42.0, -0.85, 0.85)
-    vies_42 = (pesos_42 * ajuste_medio_vies).tolist()
+    pct_m_pre = float(round(p_m_cal / tot_mix, 4))
+    pct_e_pre = float(round(p_e_cal / tot_mix, 4))
+    pct_v_pre = float(round(1.0 - pct_m_pre - pct_e_pre, 4))
 
-    # Top features mais valorizadas neste confronto específico
+    # ── 5. Fator Decisivo dos Últimos 5 Jogos Casa/Fora + Regras de Copa/Zebra (>20 pts descarta Zebra) ──
+    pm_mando_aj, pe_mando_aj, pv_mando_aj, meta_mando_aj = aplicar_fator_decisivo_ultimos_mando(
+        pct_m_pre, pct_e_pre, pct_v_pre,
+        ult5_casa_m=ult5_casa_m, ult5_fora_v=ult5_fora_v,
+        diff_pts_tabela=diff_pts_tab_at, diff_pts_ia=score_features_at,
+    )
+    res_cal_aj = aplicar_regras_zebra_calendario(
+        pm_mando_aj, pe_mando_aj, pv_mando_aj,
+        risco_copa_m=rc_m_ctx, risco_copa_v=rc_v_ctx,
+        soberba_m=sob_m_ctx, soberba_v=sob_v_ctx,
+        pos_m=pos_m_at, pos_v=pos_v_at, rodada=rod_at,
+        eh_copa_jogo=eh_copa_at,
+        diff_pts_tabela=diff_pts_tab_at,
+        diff_pts_ia=score_features_at,
+        ult5_casa_m=ult5_casa_m,
+        ult5_fora_v=ult5_fora_v,
+    )
+    pct_m_aj = float(res_cal_aj['pct_m'])
+    pct_e_aj = float(res_cal_aj['pct_e'])
+    pct_v_aj = float(res_cal_aj['pct_v'])
+    fav_aj = res_cal_aj['favorito']
+    zeb_aj = res_cal_aj['zebra']
+    idx_z_aj = float(res_cal_aj['indice_zebra'])
+    zebra_ativa_confronto = bool(res_cal_aj['zebra_alta'])
+    lado_ref = res_cal_aj['lado_zebra']
+
+    taxa_zebra_cond = None
+    taxa_emp_cond = None
+    if lado_ref in ('M', 'V'):
+        mesmo_lado_fav = (fav_base_vec >= 0.08) if lado_ref == 'V' else (fav_base_vec <= -0.08)
+        w_cond_z = w_samp * sim_cond_vec * np.where(mesmo_lado_fav, 1.85, 0.55)
+        soma_wz = float(np.sum(w_cond_z))
+        if soma_wz > 1e-6:
+            cls_zebra = 2 if lado_ref == 'V' else 0
+            taxa_zebra_cond = float(np.sum(w_cond_z[y_arr == cls_zebra]) / soma_wz)
+            taxa_emp_cond = float(np.sum(w_cond_z[y_arr == 1]) / soma_wz)
+
+    # Top features mais valorizadas pelo Perceptron neste confronto específico
     idx_top = np.argsort(pesos_42)[::-1][:5]
     top_features = [
         {'codigo': NOMES_42_FEATURES[int(i)], 'peso': round(float(pesos_42[int(i)]), 2)}
         for i in idx_top
     ]
+
+    # Subtotais ponderados por categoria das 42 features (espelhando avaliar_features_ia)
+    meio_42 = 0.5 * (pm_at + pv_at)
+    delta_w42 = (pm_at - pv_at) * pesos_42
+    teto_42 = np.maximum(5.0, 5.0 * pesos_42)
+    pts_m_w42 = np.clip(meio_42 + 0.5 * delta_w42, 0.0, teto_42)
+    pts_v_w42 = np.clip(meio_42 - 0.5 * delta_w42, 0.0, teto_42)
+    fatias_cats = ((0, 3), (3, 8), (8, 16), (16, 22), (22, 27), (27, 35), (35, 42))
+    cats_pts_m = [round(float(np.sum(pts_m_w42[a:b])), 2) for a, b in fatias_cats]
+    cats_pts_v = [round(float(np.sum(pts_v_w42[a:b])), 2) for a, b in fatias_cats]
+    tot_pts_m_ia = round(float(np.sum(pts_m_w42)), 2)
+    tot_pts_v_ia = round(float(np.sum(pts_v_w42)), 2)
 
     return {
         'tem_historico': True,
@@ -2320,14 +3504,36 @@ def calibrar_ia_confronto_h2h(
         'taxa_base': round(acertos_base / N, 4),
         'taxa_ajustada': round(acertos_ajustada / N, 4),
         'taxa_duplo': round(acertos_duplo / N, 4),
+        'epocas_perceptron': epocas_perc,
         'pesos_42': [round(float(x), 4) for x in pesos_42],
-        'sinais_42': [round(float(x), 4) for x in sinais_42],
-        'vies_42': [round(float(x), 4) for x in vies_42],
+        'sinais_42': [1.0] * 42,
+        'vies_42': vies_42,
         'pct_m': pct_m_aj,
         'pct_e': pct_e_aj,
         'pct_v': pct_v_aj,
         'favorito': fav_aj,
         'zebra': zeb_aj,
+        'indice_zebra': idx_z_aj,
+        'zebra_alta': zebra_ativa_confronto,
+        'lado_zebra': lado_ref,
+        'diff_pts_tabela': round(diff_pts_tab_at, 2),
+        'diff_pts_ia': round(score_features_at, 2),
+        'pts_ia_m': tot_pts_m_ia,
+        'pts_ia_v': tot_pts_v_ia,
+        'risco_copa_m': round(rc_m_ctx, 3),
+        'risco_copa_v': round(rc_v_ctx, 3),
+        'etapas_probs': [
+            [round(pm_glob, 3), round(pe_glob, 3), round(pv_glob, 3)],
+            [round(pct_m_pre, 3), round(pct_e_pre, 3), round(pct_v_pre, 3)],
+            [round(pm_mando_aj, 3), round(pe_mando_aj, 3), round(pv_mando_aj, 3)],
+            [round(pct_m_aj, 3), round(pct_e_aj, 3), round(pct_v_aj, 3)],
+        ],
+        'cats_pts_m': cats_pts_m,
+        'cats_pts_v': cats_pts_v,
+        'peso_zebra_aplicado': round(abs(freio_zebra_at), 4),
+        'w_zebra_perceptron': round(w_zebra_perc, 4),
+        'taxa_zebra_confronto': round(taxa_zebra_cond, 4) if taxa_zebra_cond is not None else None,
+        'taxa_empate_confronto': round(taxa_emp_cond, 4) if taxa_emp_cond is not None else None,
         'top_features': top_features,
     }
 

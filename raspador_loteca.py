@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Módulo de Consulta e Raspagem da Loteca (Caixa)
+PROJETO CHRONOS — Módulo de Consulta e Raspagem da Loteca (Caixa)
 Consulta a API pública oficial da Loteca (Caixa Econômica Federal)
 para obter concursos atuais, histórico de resultados, placares dos 14 jogos,
 rateio de prêmios e exportação para CSV.

@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Modais do Simulador e Conferência de Palpites
+PROJETO CHRONOS — Modais do Simulador e Conferência de Palpites
 Janelas visuais ricas para salvar palpites, gerenciar bilhetes salvos,
 conferir acertos jogo a jogo e comparar desempenhos em lote.
 """
@@ -10,6 +10,7 @@ from datetime import datetime
 
 from config import THEME, FONTS
 from gerenciador_palpites import GerenciadorPalpitesLoteca
+from ia_loteca import montar_volante_ia
 
 
 def _centralizar_modal(modal: tk.Toplevel, parent: tk.Widget, largura: int, altura: int):
@@ -772,3 +773,290 @@ class ModalRankingLote(tk.Toplevel):
             bot, text="Fechar", command=self.destroy,
             bg=THEME['bg_subtle'], fg=THEME['text_primary'], font=FONTS['body'], relief='flat', padx=14, pady=4, cursor='hand2'
         ).pack(side='right')
+
+
+class ModalPalpiteIALoteca(tk.Toplevel):
+    """
+    Modal completa para inspecionar os palpites gerados pela IA para os 14 jogos
+    da Loteca, configurar o máximo de Duplos e Triplos (presets de 6 Duplos,
+    4 Triplos ou valores digitados manualmente) e aplicar o volante automaticamente.
+    """
+
+    def __init__(
+        self,
+        parent,
+        analise_ia: dict,
+        max_duplos_inicial: int = 6,
+        max_triplos_inicial: int = 0,
+        ao_aplicar_volante=None,
+        ao_aplicar_e_salvar=None,
+    ):
+        super().__init__(parent)
+        self.analise_ia = analise_ia or {}
+        self.ao_aplicar_volante = ao_aplicar_volante
+        self.ao_aplicar_e_salvar = ao_aplicar_e_salvar
+
+        self.var_max_duplos = tk.StringVar(value=str(max(0, min(14, int(max_duplos_inicial)))))
+        self.var_max_triplos = tk.StringVar(value=str(max(0, min(14, int(max_triplos_inicial)))))
+        self.volante_atual = None
+
+        num = self.analise_ia.get('numero_concurso', '-')
+        self.title(f"🧠 Palpite da IA — Loteca Concurso {num}")
+        self.configure(bg=THEME['bg_main'])
+        self.transient(parent)
+        self.grab_set()
+        self.minsize(1060, 680)
+
+        _centralizar_modal(self, parent, 1180, 760)
+        self._construir_interface()
+        self._recalcular_preview()
+        self.bind('<Escape>', lambda e: self.destroy())
+
+    def _ler_limites(self) -> tuple[int, int]:
+        def _parse_int(var, padrao):
+            txt = str(var.get() or '').strip()
+            if not txt:
+                return 0
+            try:
+                return max(0, min(14, int(txt)))
+            except ValueError:
+                return padrao
+        return _parse_int(self.var_max_duplos, 6), _parse_int(self.var_max_triplos, 0)
+
+    def _aplicar_preset(self, max_d: int, max_t: int):
+        self.var_max_duplos.set(str(max_d))
+        self.var_max_triplos.set(str(max_t))
+        self._recalcular_preview()
+
+    def _construir_interface(self):
+        num = self.analise_ia.get('numero_concurso', '-')
+        cobertos = self.analise_ia.get('tot_cobertos', 0)
+        total = self.analise_ia.get('total_jogos', 14)
+
+        # ── 1. HEADER ─────────────────────────────────────────────────────
+        hdr = tk.Frame(self, bg=THEME['bg_header'], padx=18, pady=12)
+        hdr.pack(fill='x')
+
+        box_t = tk.Frame(hdr, bg=THEME['bg_header'])
+        box_t.pack(side='left')
+        tk.Label(
+            box_t, text=f"🧠 PALPITE DA IA — LOTECA CONCURSO {num}",
+            font=FONTS['title'], fg=THEME['text_primary'], bg=THEME['bg_header']
+        ).pack(anchor='w')
+        tk.Label(
+            box_t,
+            text=f"Análise com 42 features + calibração H2H + últimos 5 jogos gerais • Cobertura do acervo: {cobertos}/{total} jogos",
+            font=FONTS['subtitle'], fg=THEME['accent_blue'], bg=THEME['bg_header']
+        ).pack(anchor='w')
+
+        # ── 2. CONTROLES DE DUPLOS E TRIPLOS ──────────────────────────────
+        cfg_frame = tk.Frame(
+            self, bg=THEME['bg_card'], padx=14, pady=10,
+            highlightbackground=THEME['border'], highlightthickness=1
+        )
+        cfg_frame.pack(fill='x', padx=14, pady=(10, 6))
+
+        tk.Label(
+            cfg_frame, text="⚙️ Limite da IA:",
+            font=FONTS['body_b'], fg=THEME['accent_blue'], bg=THEME['bg_card']
+        ).pack(side='left', padx=(0, 8))
+
+        btn_p_style = {'font': FONTS['badge'], 'relief': 'flat', 'padx': 10, 'pady': 4, 'cursor': 'hand2'}
+        tk.Button(
+            cfg_frame, text="🎯 Até 6 Duplos (0T)",
+            command=lambda: self._aplicar_preset(6, 0),
+            bg='#065f46', fg='#34d399', **btn_p_style
+        ).pack(side='left', padx=3)
+
+        tk.Button(
+            cfg_frame, text="🎯 Até 4 Triplos (0D)",
+            command=lambda: self._aplicar_preset(0, 4),
+            bg='#581c87', fg='#c084fc', **btn_p_style
+        ).pack(side='left', padx=3)
+
+        tk.Button(
+            cfg_frame, text="⚡ 3 Duplos (Econ.)",
+            command=lambda: self._aplicar_preset(3, 0),
+            bg=THEME['bg_subtle'], fg=THEME['accent_blue'], **btn_p_style
+        ).pack(side='left', padx=3)
+
+        tk.Frame(cfg_frame, bg=THEME['border'], width=1, height=24).pack(side='left', padx=10, fill='y')
+
+        tk.Label(
+            cfg_frame, text="Máx. Duplos:", font=FONTS['badge'],
+            fg=THEME['text_secondary'], bg=THEME['bg_card']
+        ).pack(side='left', padx=(0, 4))
+        sp_d = tk.Spinbox(
+            cfg_frame, from_=0, to=14, width=4, textvariable=self.var_max_duplos,
+            font=FONTS['body_b'], bg=THEME['bg_main'], fg=THEME['text_primary'],
+            buttonbackground=THEME['bg_subtle'], insertbackground='#ffffff',
+            relief='flat', highlightbackground=THEME['border'], highlightthickness=1,
+            command=self._recalcular_preview
+        )
+        sp_d.pack(side='left', padx=(0, 10))
+
+        tk.Label(
+            cfg_frame, text="Máx. Triplos:", font=FONTS['badge'],
+            fg=THEME['text_secondary'], bg=THEME['bg_card']
+        ).pack(side='left', padx=(0, 4))
+        sp_t = tk.Spinbox(
+            cfg_frame, from_=0, to=14, width=4, textvariable=self.var_max_triplos,
+            font=FONTS['body_b'], bg=THEME['bg_main'], fg=THEME['text_primary'],
+            buttonbackground=THEME['bg_subtle'], insertbackground='#ffffff',
+            relief='flat', highlightbackground=THEME['border'], highlightthickness=1,
+            command=self._recalcular_preview
+        )
+        sp_t.pack(side='left', padx=(0, 10))
+
+        self.var_max_duplos.trace_add('write', lambda *_: self._recalcular_preview())
+        self.var_max_triplos.trace_add('write', lambda *_: self._recalcular_preview())
+
+        self.lbl_resumo_volante_ia = tk.Label(
+            cfg_frame, text="", font=FONTS['body_b'],
+            fg=THEME['win'], bg=THEME['bg_card']
+        )
+        self.lbl_resumo_volante_ia.pack(side='right')
+
+        # ── 3. TABELA DOS 14 PALPITES DA IA ───────────────────────────────
+        tbl_frame = tk.Frame(self, bg=THEME['bg_card'], highlightbackground=THEME['border'], highlightthickness=1)
+        tbl_frame.pack(fill='both', expand=True, padx=14, pady=4)
+
+        cols = ('seq', 'confronto', 'ult5', 'pm', 'pe', 'pv', 'volante', 'diag', 'base')
+        self.tree = ttk.Treeview(tbl_frame, columns=cols, show='headings', height=14, selectmode='browse')
+
+        headers = [
+            ('seq', 'Jogo', 58, 'center'),
+            ('confronto', 'Mandante x Visitante', 270, 'w'),
+            ('ult5', 'Últ. 5 (Casa M x Fora V)', 150, 'center'),
+            ('pm', 'Casa %', 66, 'center'),
+            ('pe', 'Emp %', 66, 'center'),
+            ('pv', 'Fora %', 66, 'center'),
+            ('volante', 'Aposta IA', 110, 'center'),
+            ('diag', 'Leitura IA', 220, 'w'),
+            ('base', 'Fonte', 92, 'center'),
+        ]
+        for cid, cname, cw, ca in headers:
+            self.tree.heading(cid, text=cname)
+            self.tree.column(cid, width=cw, anchor=ca, stretch=(cid in ('confronto', 'diag')))
+
+        self.tree.tag_configure('seco', background='#0d1f2d', foreground='#38bdf8')
+        self.tree.tag_configure('duplo', background='#0c261e', foreground='#34d399')
+        self.tree.tag_configure('triplo', background='#24122b', foreground='#c084fc')
+
+        vsb = ttk.Scrollbar(tbl_frame, orient='vertical', command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side='left', fill='both', expand=True)
+        vsb.pack(side='right', fill='y')
+
+        # ── 4. AVISO & BARRA INFERIOR DE AÇÕES ────────────────────────────
+        self.lbl_aviso_caixa = tk.Label(
+            self, text="", font=FONTS['badge'],
+            fg=THEME['draw'], bg=THEME['bg_main'], padx=14
+        )
+        self.lbl_aviso_caixa.pack(anchor='w', pady=(2, 0))
+
+        bot = tk.Frame(self, bg=THEME['bg_main'], padx=14, pady=10)
+        bot.pack(fill='x')
+
+        tk.Button(
+            bot, text="🤖 Aplicar Aposta IA no Volante",
+            command=self._confirmar_aplicar,
+            bg=THEME['win'], fg='#ffffff', font=FONTS['body_b'],
+            relief='flat', padx=16, pady=6, cursor='hand2', activebackground='#059669'
+        ).pack(side='left', padx=(0, 8))
+
+        if self.ao_aplicar_e_salvar:
+            tk.Button(
+                bot, text="💾 Aplicar e Salvar no Simulador",
+                command=self._confirmar_aplicar_e_salvar,
+                bg=THEME['accent_blue'], fg='#080c14', font=FONTS['body_b'],
+                relief='flat', padx=14, pady=6, cursor='hand2'
+            ).pack(side='left', padx=(0, 8))
+
+        tk.Button(
+            bot, text="Fechar", command=self.destroy,
+            bg=THEME['bg_subtle'], fg=THEME['text_primary'], font=FONTS['body'],
+            relief='flat', padx=14, pady=6, cursor='hand2'
+        ).pack(side='right')
+
+    def _recalcular_preview(self):
+        max_d, max_t = self._ler_limites()
+        jogos = self.analise_ia.get('jogos', [])
+        vol = montar_volante_ia(jogos, max_duplos=max_d, max_triplos=max_t)
+        self.volante_atual = vol
+
+        p13_pct = vol.get('prob_13_ou_14', 0.0) * 100.0
+        p14_pct = vol.get('prob_14', 0.0) * 100.0
+        self.lbl_resumo_volante_ia.config(
+            text=(
+                f"{vol['secos']}S • {vol['duplos']}D • {vol['triplos']}T  │  "
+                f"R$ {vol['custo']:,.2f}  │  🎯 P(13+): {p13_pct:.1f}% (14: {p14_pct:.2f}%)"
+            ),
+            fg=THEME['loss'] if vol['excede_limite_caixa'] else THEME['win']
+        )
+
+        if vol['excede_limite_caixa']:
+            self.lbl_aviso_caixa.config(
+                text=f"⚠️ Atenção: {vol['combinacoes']} combinações excedem o limite oficial de 864 apostas da Caixa (R$ 1.296,00), mas você ainda pode simular livremente.",
+                fg=THEME['draw']
+            )
+        else:
+            self.lbl_aviso_caixa.config(
+                text="💡 A IA aloca Triplos nos jogos mais equilibrados e Duplos nos jogos de maior incerteza, dentro dos seus limites máximos.",
+                fg=THEME['text_secondary']
+            )
+
+        self.tree.delete(*self.tree.get_children())
+        mapa_origem = {'exata': '✅ Acervo Exato', 'acervo': '📊 Acervo H2H', 'fallback': '⚠️ Sem Base'}
+
+        for j in jogos:
+            seq = j['seq']
+            det = vol['detalhes'].get(seq, {})
+            tipo = det.get('tipo', 'SECO')
+            cod = det.get('codigo', j['codigo_seco'])
+            tag = 'triplo' if tipo == 'TRIPLO' else ('duplo' if tipo == 'DUPLO' else 'seco')
+
+            seq_c = j.get('ult5_casa_m_seq') or j.get('ult5_m_seq', '-')
+            seq_f = j.get('ult5_fora_v_seq') or j.get('ult5_v_seq', '-')
+            ult5_str = f"🏠{seq_c} x ✈️{seq_f}"
+            confronto = f"{j.get('mandante_completo', j['mandante'])} x {j.get('visitante_completo', j['visitante'])}"
+            aposta_str = f"{tipo}: [{cod}]"
+            zeb_txt = str(j.get('zebra', '') or '')
+            if j.get('zebra_alta'):
+                diag_str = f"🚨 ZEBRA ALTA ({j.get('indice_zebra', 0):.0%}) → {j['onde_duplo']} [{j['codigo_duplo']}]"
+            elif zeb_txt.startswith('Descartada'):
+                diag_str = f"🛡️ Zebra {zeb_txt} → [{j['codigo_seco']}] ({j['prob_lider']:.1%})"
+            elif j.get('alerta_triplo'):
+                diag_str = f"⚖️ Parelho ({j['onde_duplo']} {j['cobertura_duplo']:.1%})"
+            elif j.get('quer_duplo'):
+                diag_str = f"🛡️ Proteger {j['codigo_duplo']} ({j['cobertura_duplo']:.1%})"
+            else:
+                diag_str = f"🎯 Favorito [{j['codigo_seco']}] ({j['prob_lider']:.1%})"
+
+            if j.get('h2h_total', 0) > 0:
+                diag_str += f" • {j['h2h_total']} H2H"
+
+            self.tree.insert('', 'end', values=(
+                f"Jogo {seq}",
+                confronto,
+                ult5_str,
+                f"{j['pm']:.1%}",
+                f"{j['pe']:.1%}",
+                f"{j['pv']:.1%}",
+                aposta_str,
+                diag_str,
+                mapa_origem.get(j.get('origem', 'fallback'), '-')
+            ), tags=(tag,))
+
+    def _confirmar_aplicar(self):
+        if self.volante_atual and self.ao_aplicar_volante:
+            max_d, max_t = self._ler_limites()
+            self.ao_aplicar_volante(self.volante_atual, max_d, max_t)
+        self.destroy()
+
+    def _confirmar_aplicar_e_salvar(self):
+        vol = self.volante_atual
+        max_d, max_t = self._ler_limites()
+        self.destroy()
+        if vol and self.ao_aplicar_e_salvar:
+            self.ao_aplicar_e_salvar(vol, max_d, max_t)

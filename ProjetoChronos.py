@@ -1,5 +1,5 @@
 """
-Projeto Chronos — Ponto de Entrada Principal
+PROJETO CHRONOS — Ponto de Entrada Principal
 Interface Gráfica Avançada de Análise Esportiva & Raspagem O Gol Unificada
 
 Acervo Histórico Completo:
@@ -62,10 +62,9 @@ from app_analise_loteca import AppAnaliseLoteca
 
 
 def main():
-    """Inicializa e executa o aplicativo Loteca Analytics Pro."""
+    """Inicializa e executa o aplicativo"""
     app = AppAnaliseLoteca()
     app.mainloop()
-
 
 if __name__ == '__main__':
     main()

@@ -1,8 +1,9 @@
 """
-LOTECA ANALYTICS PRO — Janela Modal: Raio-X Completo do Jogo
+PROJETO CHRONOS — Janela Modal: Raio-X Completo do Jogo
 Análise aprofundada da partida com contexto de copas, força de equipes, H2H bilateral e IA tática.
 """
 
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import datetime
@@ -10,12 +11,25 @@ import pandas as pd # type: ignore
 
 from config import THEME, FONTS, CORES_COMPETICAO
 from barra_h2h import BarraH2HVisual
+from diagrama_chaves import DiagramaChavesMataMata
 from utils import (
     canonicalizar_nome_time,
     avaliar_features_ia,
     calibrar_ia_confronto_h2h,
     recomendar_palpite_loteca_ia,
+    classificar_tipo_fase_copa,
+    peso_ordem_fase,
 )
+
+
+class _AutoScrollbar(ttk.Scrollbar):
+    """Scrollbar que se oculta automaticamente quando o conteúdo cabe no espaço visível."""
+    def set(self, lo, hi):
+        if float(lo) <= 0.0 and float(hi) >= 1.0:
+            self.grid_remove()
+        else:
+            self.grid()
+        super().set(lo, hi)
 
 
 class JanelaRaioXJogo(tk.Toplevel):
@@ -32,6 +46,8 @@ class JanelaRaioXJogo(tk.Toplevel):
         self.gerenciador = gerenciador
         self.jogo = jogo
         self.modo_historico = modo_historico
+        self._fechada = False
+        self._tarefas_pos_init = []
 
         m = str(jogo.get('Time da Casa', 'Mandante')).strip()
         v = str(jogo.get('Time Visitante', 'Visitante')).strip()
@@ -44,8 +60,19 @@ class JanelaRaioXJogo(tk.Toplevel):
         self.ctx_m_atual = self.gerenciador.obter_contexto_copa(m, data_jogo)
         self.ctx_v_atual = self.gerenciador.obter_contexto_copa(v, data_jogo)
         self.h2h_ate_jogo = self.gerenciador.obter_h2h_completo(m, v, data_limite=data_jogo)
+        self.ult5_casa_m_atual = self.gerenciador.obter_resumo_ultimos_jogos(m, 'casa', data_jogo, 5)
+        self.ult5_fora_v_atual = self.gerenciador.obter_resumo_ultimos_jogos(v, 'fora', data_jogo, 5)
+        self.prob_global_atual = self.gerenciador.prever_probabilidades_globais(
+            self.jogo, ctx_m=self.ctx_m_atual, ctx_v=self.ctx_v_atual
+        )
         self.calibracao_ia = calibrar_ia_confronto_h2h(
-            self.jogo, self.h2h_ate_jogo, ctx_m=self.ctx_m_atual, ctx_v=self.ctx_v_atual
+            self.jogo,
+            self.h2h_ate_jogo,
+            ctx_m=self.ctx_m_atual,
+            ctx_v=self.ctx_v_atual,
+            prob_global=self.prob_global_atual,
+            ult5_casa_m=self.ult5_casa_m_atual,
+            ult5_fora_v=self.ult5_fora_v_atual,
         )
 
         if self.modo_historico:
@@ -70,9 +97,19 @@ class JanelaRaioXJogo(tk.Toplevel):
         self._build_header(m, v, placar, fase, comp)
         self._build_tabs(m, v)
 
+        for fn_pos in self._tarefas_pos_init:
+            try:
+                fn_pos()
+            except Exception:
+                pass
+
         if self.modo_historico:
             self.lift()
             self.focus_force()
+
+    def destroy(self):
+        self._fechada = True
+        super().destroy()
 
     def _centralizar_janela(self, parent):
         try:
@@ -187,7 +224,7 @@ class JanelaRaioXJogo(tk.Toplevel):
         nb.add(tab_metricas, text='  📊 Raio-X & Força  ')
 
         tab_desempenho = tk.Frame(nb, bg=THEME['bg_card'], padx=16, pady=14)
-        nb.add(tab_desempenho, text='  🏟️ Desempenho (Casa/Fora)  ')
+        nb.add(tab_desempenho, text='  🏟️ Últimos 5 Jogos (Geral / Mando)  ')
 
         tab_tabela = tk.Frame(nb, bg=THEME['bg_card'], padx=16, pady=14)
         nb.add(tab_tabela, text='  📋 Tabela do Campeonato  ')
@@ -404,139 +441,611 @@ class JanelaRaioXJogo(tk.Toplevel):
         var_busca_f.trace_add('write', _popular_metricas)
         _popular_metricas()
 
-        # Rodapé de Sequência Recente
+        # Rodapé de Sequência Recente (Geral em todos os campeonatos + no campeonato)
         box_seq = tk.Frame(sec, bg=THEME['bg_subtle'], pady=8, padx=12)
         box_seq.pack(fill='x', pady=(8, 0))
-        seq_m_val = self.jogo.get('Sequencia_5_Mandante', self.jogo.get('Seq_5_M', '-'))
-        seq_v_val = self.jogo.get('Sequencia_5_Visitante', self.jogo.get('Seq_5_V', '-'))
+        dt_ref_seq = self.jogo.get('Data_Datetime')
+        if pd.isna(dt_ref_seq):
+            dt_ref_seq = pd.Timestamp.now()
+        res_g_m = self.gerenciador.obter_resumo_ultimos_jogos(m, 'geral', dt_ref_seq, 5)
+        res_g_v = self.gerenciador.obter_resumo_ultimos_jogos(v, 'geral', dt_ref_seq, 5)
+        seq_m_val = res_g_m['sequencia'] if res_g_m['jogos'] else self.jogo.get('Sequencia_5_Mandante', self.jogo.get('Seq_5_M', '-'))
+        seq_v_val = res_g_v['sequencia'] if res_g_v['jogos'] else self.jogo.get('Sequencia_5_Visitante', self.jogo.get('Seq_5_V', '-'))
         seq_text = (
-            f"Sequência Últimos 5 Jogos:   🏠 {m}: {seq_m_val}   │   ✈️ {v}: {seq_v_val}   │   "
-            f"Total de Features Ativas: {len(features_ia)} variáveis verificadas"
+            f"Últimos 5 Jogos Gerais (Todos os Campeonatos, Casa/Fora):   "
+            f"🏠 {m}: {seq_m_val}   │   ✈️ {v}: {seq_v_val}   │   "
+            f"Features Ativas: {len(features_ia)}"
         )
         tk.Label(box_seq, text=seq_text, font=FONTS['body_b'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']).pack(anchor='w')
 
 
-    # ── TAB 2.5: DESEMPENHO (CASA E FORA) ────────────────────────────────────
+    # ── TAB 2.5: ÚLTIMOS 5 JOGOS (GERAL — TODOS OS CAMPEONATOS / CASA E FORA) ──
     def _render_tab_desempenho(self, parent, m: str, v: str):
         data_jogo = self.jogo.get('Data_Datetime')
-        if pd.isna(data_jogo): data_jogo = pd.Timestamp.now()
-        
-        jogos_m = self.gerenciador.obter_ultimos_jogos(m, 'casa', data_jogo, 5)
-        jogos_v = self.gerenciador.obter_ultimos_jogos(v, 'fora', data_jogo, 5)
-        
-        # Estatísticas de força
-        def calc_stats(jogos):
-            if not jogos: return 0, 0, 0, 0
-            v = sum(1 for j in jogos if j['gols_pro'] > j['gols_contra'])
-            e = sum(1 for j in jogos if j['gols_pro'] == j['gols_contra'])
-            d = sum(1 for j in jogos if j['gols_pro'] < j['gols_contra'])
-            gp = sum(j['gols_pro'] for j in jogos)
-            gc = sum(j['gols_contra'] for j in jogos)
-            aprov = ((v * 3) + e) / (len(jogos) * 3)
-            return v, e, d, gp, gc, aprov
+        if pd.isna(data_jogo):
+            data_jogo = pd.Timestamp.now()
 
-        vm, em, dm, gpm, gcm, aprov_m = calc_stats(jogos_m)
-        vv, ev, dv, gpv, gcv, aprov_v = calc_stats(jogos_v)
-        
-        sec_stats = tk.Frame(parent, bg=THEME['bg_card'])
-        sec_stats.pack(fill='x', pady=10)
-        
-        tk.Label(sec_stats, text="Estatísticas de Força (Últimos 5 jogos)", font=FONTS['header'], fg=THEME['text_primary'], bg=THEME['bg_card']).pack(anchor='center', pady=(0, 10))
-        
-        f_cols = tk.Frame(sec_stats, bg=THEME['bg_card'])
-        f_cols.pack(fill='x')
-        
-        # Mandante
-        f_m = tk.Frame(f_cols, bg=THEME['bg_subtle'], padx=10, pady=10, highlightbackground=THEME['border'], highlightthickness=1)
-        f_m.pack(side='left', fill='both', expand=True, padx=5)
-        tk.Label(f_m, text=f"🏠 {m} (Em Casa)", font=FONTS['body_b'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']).pack()
-        tk.Label(f_m, text=f"{vm}V - {em}E - {dm}D | GP: {gpm} GC: {gcm}", font=FONTS['body'], fg=THEME['text_primary'], bg=THEME['bg_subtle']).pack()
-        tk.Label(f_m, text=f"Aproveitamento: {aprov_m:.0%}", font=FONTS['badge'], fg=THEME['win'] if aprov_m >= 0.5 else THEME['loss'], bg=THEME['bg_subtle']).pack()
-        
-        # Visitante
-        f_v = tk.Frame(f_cols, bg=THEME['bg_subtle'], padx=10, pady=10, highlightbackground=THEME['border'], highlightthickness=1)
-        f_v.pack(side='right', fill='both', expand=True, padx=5)
-        tk.Label(f_v, text=f"✈️ {v} (Fora de Casa)", font=FONTS['body_b'], fg=THEME['accent_indigo'], bg=THEME['bg_subtle']).pack()
-        tk.Label(f_v, text=f"{vv}V - {ev}E - {dv}D | GP: {gpv} GC: {gcv}", font=FONTS['body'], fg=THEME['text_primary'], bg=THEME['bg_subtle']).pack()
-        tk.Label(f_v, text=f"Aproveitamento: {aprov_v:.0%}", font=FONTS['badge'], fg=THEME['win'] if aprov_v >= 0.5 else THEME['loss'], bg=THEME['bg_subtle']).pack()
-        
-        # Listas de jogos
-        tk.Label(parent, text="Últimos Confrontos (Casa / Fora)", font=FONTS['header'], fg=THEME['text_primary'], bg=THEME['bg_card']).pack(anchor='w', pady=(15, 5))
-        
-        cols = ('time', 'data', 'comp', 'adv', 'placar', 'res')
-        tree = ttk.Treeview(parent, columns=cols, show='headings', height=10)
-        tree.heading('time', text='Time (Local)')
-        tree.heading('data', text='Data')
-        tree.heading('comp', text='Competição')
-        tree.heading('adv', text='Adversário')
-        tree.heading('placar', text='Placar')
-        tree.heading('res', text='R')
-        
-        tree.column('time', width=120)
-        tree.column('data', width=90, anchor='center')
-        tree.column('comp', width=120)
-        tree.column('adv', width=120)
-        tree.column('placar', width=70, anchor='center')
-        tree.column('res', width=40, anchor='center')
-        
-        for j in jogos_m:
-            res = 'V' if j['gols_pro'] > j['gols_contra'] else ('E' if j['gols_pro'] == j['gols_contra'] else 'D')
-            tree.insert('', 'end', values=(f"🏠 {m}", j['data'].strftime('%d/%m/%Y'), j['competicao'], j['adversario'], j['placar'], res), tags=(res,))
-            
-        tree.insert('', 'end', values=("---", "---", "---", "---", "---", "---"))
-        
-        for j in jogos_v:
-            res = 'V' if j['gols_pro'] > j['gols_contra'] else ('E' if j['gols_pro'] == j['gols_contra'] else 'D')
-            tree.insert('', 'end', values=(f"✈️ {v}", j['data'].strftime('%d/%m/%Y'), j['competicao'], j['adversario'], j['placar'], res), tags=(res,))
-            
-        tree.tag_configure('V', foreground=THEME['win'])
-        tree.tag_configure('E', foreground=THEME['draw'])
-        tree.tag_configure('D', foreground=THEME['loss'])
-        tree.pack(fill='both', expand=True)
+        res_m_geral = self.gerenciador.obter_resumo_ultimos_jogos(m, 'geral', data_jogo, 5)
+        res_v_geral = self.gerenciador.obter_resumo_ultimos_jogos(v, 'geral', data_jogo, 5)
+        res_m_mando = self.gerenciador.obter_resumo_ultimos_jogos(m, 'casa', data_jogo, 5)
+        res_v_mando = self.gerenciador.obter_resumo_ultimos_jogos(v, 'fora', data_jogo, 5)
 
-    # ── TAB 2.6: TABELA DO CAMPEONATO ────────────────────────────────────────
+        previsoes_ia = {}
+        fila_pendentes_geral = []
+        fila_pendentes_mando = []
+        chaves_vistas = set()
+
+        for j in (res_m_geral['jogos'] + res_v_geral['jogos']):
+            ch = self.gerenciador.chave_jogo_ia_epoca(j)
+            cached = self.gerenciador.obter_previsao_ia_epoca_jogo(j, apenas_cache=True)
+            if cached is not None:
+                previsoes_ia[ch] = cached
+            elif ch not in chaves_vistas:
+                chaves_vistas.add(ch)
+                fila_pendentes_geral.append((ch, j))
+
+        for j in (res_m_mando['jogos'] + res_v_mando['jogos']):
+            ch = self.gerenciador.chave_jogo_ia_epoca(j)
+            cached = self.gerenciador.obter_previsao_ia_epoca_jogo(j, apenas_cache=True)
+            if cached is not None:
+                previsoes_ia[ch] = cached
+            elif ch not in chaves_vistas:
+                chaves_vistas.add(ch)
+                fila_pendentes_mando.append((ch, j))
+
+        modo_atual = tk.StringVar(value='geral')
+
+        # Barra de topo com alternador Geral vs Mando
+        top_bar = tk.Frame(parent, bg=THEME['bg_subtle'], padx=12, pady=8, highlightbackground=THEME['border'], highlightthickness=1)
+        top_bar.pack(fill='x', pady=(0, 8))
+
+        lbl_tit_aba = tk.Label(
+            top_bar,
+            text="🌐 Últimos 5 Jogos de Cada Time — Geral (Jogo da Loteca & Resultado)",
+            font=FONTS['header'], fg=THEME['accent_blue'], bg=THEME['bg_subtle']
+        )
+        lbl_tit_aba.pack(side='left')
+
+        box_btns = tk.Frame(top_bar, bg=THEME['bg_subtle'])
+        box_btns.pack(side='right')
+
+        btn_geral = tk.Button(
+            box_btns, text="🌐 Geral (Casa & Fora)",
+            bg=THEME['accent_indigo'], fg='#ffffff', font=FONTS['badge'],
+            relief='flat', padx=10, pady=4, cursor='hand2'
+        )
+        btn_geral.pack(side='left', padx=(0, 6))
+
+        btn_mando = tk.Button(
+            box_btns, text="🏟️ Só Mando (Casa vs Fora)",
+            bg=THEME['bg_card'], fg=THEME['text_secondary'], font=FONTS['badge'],
+            relief='flat', padx=10, pady=4, cursor='hand2'
+        )
+        btn_mando.pack(side='left')
+
+        # Cards resumo dos dois times
+        f_cols = tk.Frame(parent, bg=THEME['bg_card'])
+        f_cols.pack(fill='x', pady=(0, 8))
+
+        cards_ui = {}
+        for chave, lado_pack, cor_time, pad_x in [
+            ('m', 'left', THEME['accent_blue'], (0, 6)),
+            ('v', 'right', THEME['accent_indigo'], (6, 0)),
+        ]:
+            card = tk.Frame(
+                f_cols, bg=THEME['bg_subtle'], padx=12, pady=8,
+                highlightbackground=THEME['border'], highlightthickness=1
+            )
+            card.pack(side=lado_pack, fill='both', expand=True, padx=pad_x)
+
+            lbl_nome = tk.Label(card, text="", font=FONTS['header'], fg=cor_time, bg=THEME['bg_subtle'])
+            lbl_nome.pack(anchor='w')
+
+            lbl_cap_badges = tk.Label(
+                card,
+                text="Sequência (antigo → recente — Placar & Jogo da Loteca):",
+                font=FONTS['card_lbl'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']
+            )
+            lbl_cap_badges.pack(anchor='w', pady=(3, 2))
+
+            # Faixa de badges coloridos (V / E / D + Placar + Jogo da Loteca)
+            box_badges = tk.Frame(card, bg=THEME['bg_subtle'])
+            box_badges.pack(fill='x', pady=(0, 4))
+
+            lbl_resumo = tk.Label(card, text="", font=FONTS['body'], fg=THEME['text_primary'], bg=THEME['bg_subtle'])
+            lbl_resumo.pack(anchor='w')
+
+            lbl_aprov = tk.Label(card, text="", font=FONTS['badge'], fg=THEME['win'], bg=THEME['bg_subtle'])
+            lbl_aprov.pack(anchor='w', pady=(2, 0))
+
+            cards_ui[chave] = {
+                'nome': lbl_nome,
+                'badges': box_badges,
+                'resumo': lbl_resumo,
+                'aprov': lbl_aprov,
+            }
+
+        # Cabeçalho da tabela detalhada + Botão de Abrir Raio-X da Época
+        bar_lista_hdr = tk.Frame(parent, bg=THEME['bg_card'])
+        bar_lista_hdr.pack(fill='x', pady=(2, 4))
+
+        lbl_lista = tk.Label(
+            bar_lista_hdr, text="", font=FONTS['header'], fg=THEME['text_primary'], bg=THEME['bg_card']
+        )
+        lbl_lista.pack(side='left')
+
+        tbl_frame = tk.Frame(parent, bg=THEME['bg_card'], highlightbackground=THEME['border'], highlightthickness=1)
+        tbl_frame.pack(fill='both', expand=True)
+
+        cols = ('data', 'mando', 'comp', 'partida', 'probs_ia', 'jogo_loteca', 'resultado_real', 'res', 'status_loteca')
+        tree = ttk.Treeview(tbl_frame, columns=cols, show='headings', height=11, selectmode='browse')
+        col_defs = [
+            ('data',           'Data',                      82,  'center'),
+            ('mando',          'Mando',                     68,  'center'),
+            ('comp',           'Competição',                122, 'w'),
+            ('partida',        'Partida (Casa x Fora)',     182, 'w'),
+            ('probs_ia',       'Prob. Época (1 / X / 2)',   152, 'center'),
+            ('jogo_loteca',    'Jogo da Loteca',            144, 'center'),
+            ('resultado_real', 'Placar & Coluna Real',      150, 'w'),
+            ('res',            'Res',                       44,  'center'),
+            ('status_loteca',  'Acerto Loteca',             116, 'center'),
+        ]
+        for cid, cname, cw, ca in col_defs:
+            tree.heading(cid, text=cname)
+            tree.column(cid, width=cw, anchor=ca, stretch=(cid in ('comp', 'partida', 'jogo_loteca', 'resultado_real')))
+
+        tree.tag_configure('V', background='#0b2219', foreground='#a7f3d0')
+        tree.tag_configure('E', background='#1f1c10', foreground='#fde68a')
+        tree.tag_configure('D', background='#221115', foreground='#fecdd3')
+        tree.tag_configure('sep', background=THEME['bg_subtle'], foreground=THEME['accent_blue'], font=FONTS['body_b'])
+
+        vsb = _AutoScrollbar(tbl_frame, orient='vertical', command=tree.yview)
+        hsb = _AutoScrollbar(tbl_frame, orient='horizontal', command=tree.xview)
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        tbl_frame.grid_rowconfigure(0, weight=1)
+        tbl_frame.grid_columnconfigure(0, weight=1)
+        tree.grid(row=0, column=0, sticky='nsew')
+        vsb.grid(row=0, column=1, sticky='ns')
+        hsb.grid(row=1, column=0, sticky='ew')
+
+        lbl_detalhe_u5 = tk.Label(
+            parent,
+            text="💡 Clique em uma partida para ver o jogo da Loteca da época • Duplo clique (ou Enter) abre o Raio-X Esportivo daquela época.",
+            font=FONTS['subtitle'], fg=THEME['accent_blue'], bg=THEME['bg_subtle'],
+            anchor='w', padx=10, pady=4
+        )
+        lbl_detalhe_u5.pack(fill='x', pady=(4, 0))
+
+        mapa_jogos_u5 = {}
+
+        def _obter_placar_e_vencedor_real(j: dict) -> tuple[str, str, str, str, str]:
+            m_j = canonicalizar_nome_time(str(j.get('mandante', ''))) or str(j.get('mandante', '-'))
+            v_j = canonicalizar_nome_time(str(j.get('visitante', ''))) or str(j.get('visitante', '-'))
+            gm_j = j.get('gols_m')
+            gv_j = j.get('gols_v')
+            if gm_j is None or gv_j is None:
+                eh_c = (j.get('local') == 'Casa')
+                gm_j = int(j.get('gols_pro', 0)) if eh_c else int(j.get('gols_contra', 0))
+                gv_j = int(j.get('gols_contra', 0)) if eh_c else int(j.get('gols_pro', 0))
+            else:
+                gm_j = int(gm_j)
+                gv_j = int(gv_j)
+            if gm_j > gv_j:
+                venc, col_real_j = m_j, '1'
+            elif gv_j > gm_j:
+                venc, col_real_j = v_j, '2'
+            else:
+                venc, col_real_j = "Empate", 'X'
+            placar_limpo = f"{gm_j}-{gv_j}"
+            placar_exib = str(j.get('placar', placar_limpo) or placar_limpo).strip()
+            return m_j, v_j, placar_exib, venc, col_real_j
+
+        def _abrir_raio_x_epoca_u5(_=None):
+            sel = tree.selection()
+            if not sel:
+                messagebox.showinfo(
+                    "Selecione uma Partida",
+                    "Selecione um dos últimos 5 jogos na tabela (ou dê duplo clique nele) para abrir o Raio-X Esportivo daquela época.",
+                    parent=self
+                )
+                return
+            j_sel = mapa_jogos_u5.get(sel[0])
+            if not j_sel:
+                return
+
+            try:
+                self.config(cursor='watch')
+                self.update_idletasks()
+                dt_val = j_sel.get('data')
+                dt_py = pd.Timestamp(dt_val).to_pydatetime() if (dt_val is not None and not pd.isna(dt_val)) else None
+                jogo_lookup = dict(j_sel)
+                jogo_lookup['data'] = dt_py
+                with self.gerenciador._lock_ia_epoca:
+                    serie_epoca = self.gerenciador.obter_jogo_historico_completo(jogo_lookup)
+            except Exception as err:
+                messagebox.showerror("Erro ao Abrir Raio-X da Época", str(err), parent=self)
+                return
+            finally:
+                try:
+                    self.config(cursor='')
+                except Exception:
+                    pass
+
+            JanelaRaioXJogo(self, serie_epoca, self.gerenciador, modo_historico=True)
+
+        btn_abrir_epoca_u5 = tk.Button(
+            bar_lista_hdr,
+            text="🕰️ Abrir Raio-X da Época",
+            command=_abrir_raio_x_epoca_u5,
+            bg=THEME['accent_indigo'], fg='#ffffff', font=FONTS['badge'],
+            relief='flat', padx=10, pady=3, cursor='hand2', activebackground='#4f46e5'
+        )
+        btn_abrir_epoca_u5.pack(side='right')
+
+        def _atualizar_detalhe_selecionado(_=None):
+            sel = tree.selection()
+            if not sel or sel[0] not in mapa_jogos_u5:
+                return
+            j = mapa_jogos_u5[sel[0]]
+            dt_str = j['data'].strftime('%d/%m/%Y') if j.get('data') is not None else '-'
+            m_j, v_j, placar_exib, venc_real, col_real_j = _obter_placar_e_vencedor_real(j)
+            ch = self.gerenciador.chave_jogo_ia_epoca(j)
+            ia = previsoes_ia.get(ch)
+            if ia is None:
+                lbl_detalhe_u5.config(
+                    text=(
+                        f"🔎 {dt_str} ({j.get('competicao', '-')}) — {m_j} {placar_exib} {v_j} "
+                        f"[Coluna {col_real_j} • {venc_real}]   │   ⏳ Calculando jogo da Loteca da época..."
+                    )
+                )
+                return
+
+            cod_lot = ia['codigo_loteca']
+            st_lot = f"✅ ({cod_lot}) Acertou" if ia['acertou_loteca'] else f"❌ ({cod_lot}) Errou"
+            alerta_z = f"  •  {ia['zebra']}" if ia.get('zebra_alta') else ""
+            lbl_detalhe_u5.config(
+                text=(
+                    f"🔎 Época ({dt_str}):  [1] {ia['mandante']} {ia['pm']:.1%}  │  [X] Empate {ia['pe']:.1%}  │  "
+                    f"[2] {ia['visitante']} {ia['pv']:.1%}   •   Jogo da Loteca: {ia['tipo_loteca']} ({cod_lot}) — "
+                    f"{ia['descricao_loteca']} ({ia['prob_loteca']:.1%}){alerta_z}   •   "
+                    f"Placar: {placar_exib} [Coluna {ia['col_real']}] — {st_lot}"
+                )
+            )
+
+        tree.bind('<<TreeviewSelect>>', _atualizar_detalhe_selecionado)
+        tree.bind('<Double-1>', _abrir_raio_x_epoca_u5)
+        tree.bind('<Return>', _abrir_raio_x_epoca_u5)
+
+        def _preencher_badges(container, jogos_lista):
+            for w in container.winfo_children():
+                w.destroy()
+            if not jogos_lista:
+                tk.Label(
+                    container, text="Sem jogos registrados no período",
+                    font=FONTS['subtitle'], fg=THEME['text_muted'], bg=THEME['bg_subtle']
+                ).pack(side='left')
+                return
+
+            cores_res = {
+                'V': ('#065f46', '#6ee7b7'),
+                'E': ('#78350f', '#fde68a'),
+                'D': ('#881337', '#fecdd3'),
+            }
+            for j in reversed(jogos_lista):
+                r = j.get('resultado', '-')
+                bg_c, fg_c = cores_res.get(r, (THEME['bg_card'], THEME['text_primary']))
+                mando_ic = 'C' if j.get('local') == 'Casa' else 'F'
+                gm_b = j.get('gols_m')
+                gv_b = j.get('gols_v')
+                if gm_b is None or gv_b is None:
+                    eh_c = (j.get('local') == 'Casa')
+                    gm_b = int(j.get('gols_pro', 0)) if eh_c else int(j.get('gols_contra', 0))
+                    gv_b = int(j.get('gols_contra', 0)) if eh_c else int(j.get('gols_pro', 0))
+                placar_curto = f"{int(gm_b)}-{int(gv_b)}"
+
+                ch = self.gerenciador.chave_jogo_ia_epoca(j)
+                ia = previsoes_ia.get(ch)
+                if ia is not None:
+                    cod_lot = ia['codigo_loteca']
+                    ic_ok = "✅" if ia['acertou_loteca'] else "❌"
+                    txt_ok = "Acertou" if ia['acertou_loteca'] else "Errou"
+                    linha_loteca = f"{ic_ok} ({cod_lot}) {txt_ok}"
+                else:
+                    linha_loteca = "Loteca: ⏳..."
+
+                tk.Label(
+                    container,
+                    text=f"{r} ({mando_ic}) • {placar_curto}\n{linha_loteca}",
+                    font=FONTS['badge'], bg=bg_c, fg=fg_c, padx=5, pady=3, justify='center'
+                ).pack(side='left', fill='x', expand=True, padx=2)
+
+        def _resumo_acertos_loteca(jogos_lista) -> tuple[int, int, int, int]:
+            prontos = 0
+            ac_loteca = 0
+            qtd_secos = 0
+            qtd_duplos = 0
+            for j in jogos_lista:
+                ia = previsoes_ia.get(self.gerenciador.chave_jogo_ia_epoca(j))
+                if ia is not None:
+                    prontos += 1
+                    if ia['acertou_loteca']:
+                        ac_loteca += 1
+                    if ia['tipo_loteca'] == 'DUPLO':
+                        qtd_duplos += 1
+                    else:
+                        qtd_secos += 1
+            return prontos, ac_loteca, qtd_secos, qtd_duplos
+
+        def _renderizar_modo(modo: str, preservar_selecao: bool = False):
+            sel_anterior = tree.selection()[0] if (preservar_selecao and tree.selection()) else None
+            modo_atual.set(modo)
+            if modo == 'geral':
+                btn_geral.config(bg=THEME['accent_indigo'], fg='#ffffff')
+                btn_mando.config(bg=THEME['bg_card'], fg=THEME['text_secondary'])
+                lbl_tit_aba.config(text="🌐 Últimos 5 Jogos de Cada Time — Geral (Jogo da Loteca & Resultado)")
+                lbl_lista.config(text="📋 Últimos 5 Jogos Gerais — Jogo da Loteca na Época vs Resultado Real:")
+                rm, rv = res_m_geral, res_v_geral
+                tit_m = f"🏠 {m} — Últimos {len(rm['jogos'])} Jogos Gerais"
+                tit_v = f"✈️ {v} — Últimos {len(rv['jogos'])} Jogos Gerais"
+                escopo_m, escopo_v = "GERAL", "GERAL"
+            else:
+                btn_mando.config(bg=THEME['accent_indigo'], fg='#ffffff')
+                btn_geral.config(bg=THEME['bg_card'], fg=THEME['text_secondary'])
+                lbl_tit_aba.config(text="🏟️ Últimos 5 Jogos por Mando (Jogo da Loteca & Resultado)")
+                lbl_lista.config(text="📋 Últimos 5 Jogos no Mando — Jogo da Loteca na Época vs Resultado Real:")
+                rm, rv = res_m_mando, res_v_mando
+                tit_m = f"🏠 {m} (Em Casa)"
+                tit_v = f"✈️ {v} (Fora de Casa)"
+                escopo_m, escopo_v = "EM CASA", "FORA"
+
+            for chave, tit, dados in [('m', tit_m, rm), ('v', tit_v, rv)]:
+                ui = cards_ui[chave]
+                ui['nome'].config(text=tit)
+                _preencher_badges(ui['badges'], dados['jogos'])
+                sg_str = f"{dados['sg']:+d}"
+                ap = dados['aproveitamento']
+                ui['resumo'].config(
+                    text=(
+                        f"{dados['v']}V - {dados['e']}E - {dados['d']}D   │   "
+                        f"GP: {dados['gp']}   GC: {dados['gc']}   SG: {sg_str}   │   "
+                        f"Aprov.: {ap:.0%} ({dados['sequencia']})"
+                    )
+                )
+
+                tot_j = len(dados['jogos'])
+                prontos, ac_l, qtd_s, qtd_d = _resumo_acertos_loteca(dados['jogos'])
+                if tot_j == 0:
+                    ui['aprov'].config(text="Sem partidas anteriores registradas", fg=THEME['text_muted'])
+                elif prontos < tot_j:
+                    ui['aprov'].config(
+                        text=f"🔄 Calculando jogo da Loteca da época ({prontos}/{tot_j} jogos prontos)...",
+                        fg=THEME['accent_blue']
+                    )
+                else:
+                    tx_l = ac_l / tot_j
+                    cor_lot = THEME['win'] if tx_l >= 0.60 else (THEME['accent_blue'] if tx_l >= 0.40 else THEME['draw'])
+                    acertados_cods = []
+                    for j_it in reversed(dados['jogos']):
+                        info_it = previsoes_ia.get(self.gerenciador.chave_jogo_ia_epoca(j_it))
+                        if info_it and info_it['acertou_loteca']:
+                            acertados_cods.append(f"({info_it['codigo_loteca']})")
+                    ac_str = ", ".join(acertados_cods) if acertados_cods else "nenhum"
+                    ui['aprov'].config(
+                        text=f"🎟️ Loteca: {ac_l}/{tot_j} acertos ({tx_l:.0%})  •  Acertou: {ac_str}  ({qtd_s}S•{qtd_d}D)",
+                        fg=cor_lot
+                    )
+
+            tree.delete(*tree.get_children())
+            mapa_jogos_u5.clear()
+
+            for prefixo_iid, icone_t, nome_t, escopo_t, dados_t in [
+                ('m', '🏠', m, escopo_m, rm),
+                ('v', '✈️', v, escopo_v, rv),
+            ]:
+                tot_t = len(dados_t['jogos'])
+                pr_t, ac_lt, _, _ = _resumo_acertos_loteca(dados_t['jogos'])
+                resumo_loteca_hdr = (
+                    f"Loteca: {ac_lt}/{tot_t} ({ac_lt / tot_t:.0%})"
+                    if (tot_t > 0 and pr_t == tot_t)
+                    else ("⏳ Calculando..." if tot_t > 0 else "-")
+                )
+                status_hdr = f"{ac_lt}/{tot_t} Acertos" if (tot_t > 0 and pr_t == tot_t) else "🎟️"
+                tree.insert('', 'end', iid=f"sep_{prefixo_iid}", values=(
+                    "━━━",
+                    f"{icone_t} {escopo_t}",
+                    f"{icone_t} {nome_t.upper()}",
+                    f"ÚLTIMOS {tot_t} JOGOS ({escopo_t})",
+                    "Casa% / Emp% / Fora%",
+                    resumo_loteca_hdr,
+                    f"{dados_t['v']}V - {dados_t['e']}E - {dados_t['d']}D (SG {dados_t['sg']:+d})",
+                    f"{dados_t['aproveitamento']:.0%}",
+                    status_hdr,
+                ), tags=('sep',))
+
+                if dados_t['jogos']:
+                    for idx_j, j in enumerate(dados_t['jogos']):
+                        res = j.get('resultado') or (
+                            'V' if j['gols_pro'] > j['gols_contra']
+                            else ('E' if j['gols_pro'] == j['gols_contra'] else 'D')
+                        )
+                        mando_lbl = "🏠 Casa" if j.get('local') == 'Casa' else "✈️ Fora"
+                        dt_str = j['data'].strftime('%d/%m/%Y') if j.get('data') is not None else '-'
+                        m_j, v_j, placar_exib, venc_real, col_real_j = _obter_placar_e_vencedor_real(j)
+                        partida_lbl = f"{m_j} x {v_j}"
+                        resultado_lbl = f"{placar_exib} • {venc_real} [{col_real_j}]"
+
+                        ch = self.gerenciador.chave_jogo_ia_epoca(j)
+                        ia = previsoes_ia.get(ch)
+                        if ia is not None:
+                            probs_lbl = f"{ia['pm']:.1%} / {ia['pe']:.1%} / {ia['pv']:.1%}"
+                            tipo_lbl = "Duplo" if ia['tipo_loteca'] == 'DUPLO' else "Seco"
+                            alerta_z = " 🚨" if ia.get('zebra_alta') else ""
+                            jogo_loteca_lbl = f"{tipo_lbl} ({ia['codigo_loteca']}) • {ia['prob_loteca']:.1%}{alerta_z}"
+                            ic_lot = "✅" if ia['acertou_loteca'] else "❌"
+                            status_loteca_lbl = f"{ic_lot} {ia['status_loteca_txt']}"
+                        else:
+                            probs_lbl = "⏳ Calculando..."
+                            jogo_loteca_lbl = "⏳ Calculando..."
+                            status_loteca_lbl = "⏳"
+
+                        iid_row = f"u5_{prefixo_iid}_{idx_j}"
+                        mapa_jogos_u5[iid_row] = j
+                        tree.insert('', 'end', iid=iid_row, values=(
+                            dt_str,
+                            mando_lbl,
+                            j.get('competicao', '-'),
+                            partida_lbl,
+                            probs_lbl,
+                            jogo_loteca_lbl,
+                            resultado_lbl,
+                            res,
+                            status_loteca_lbl,
+                        ), tags=(res,))
+                else:
+                    tree.insert('', 'end', values=(
+                        "-", "-", nome_t, "Sem jogos anteriores encontrados", "-", "-", "-", "-", "-"
+                    ))
+
+            if sel_anterior and tree.exists(sel_anterior):
+                tree.selection_set(sel_anterior)
+                _atualizar_detalhe_selecionado()
+            elif tree.exists('u5_m_0'):
+                tree.selection_set('u5_m_0')
+                _atualizar_detalhe_selecionado()
+            elif tree.exists('u5_v_0'):
+                tree.selection_set('u5_v_0')
+                _atualizar_detalhe_selecionado()
+
+        btn_geral.config(command=lambda: _renderizar_modo('geral'))
+        btn_mando.config(command=lambda: _renderizar_modo('mando'))
+        _renderizar_modo('geral')
+
+        if fila_pendentes_geral or fila_pendentes_mando:
+            def _agendar_refresh_ui():
+                if self._fechada:
+                    return
+                try:
+                    self.after(0, lambda: (
+                        not self._fechada
+                        and self.winfo_exists()
+                        and _renderizar_modo(modo_atual.get(), preservar_selecao=True)
+                    ))
+                except Exception:
+                    pass
+
+            def _worker_ia_ult5():
+                for idx_p, (ch, j_item) in enumerate(fila_pendentes_geral, 1):
+                    if self._fechada:
+                        return
+                    try:
+                        info = self.gerenciador.obter_previsao_ia_epoca_jogo(j_item)
+                        if info is not None:
+                            previsoes_ia[ch] = info
+                    except Exception:
+                        pass
+                    if idx_p % 3 == 0 or idx_p == len(fila_pendentes_geral):
+                        _agendar_refresh_ui()
+
+                for idx_p, (ch, j_item) in enumerate(fila_pendentes_mando, 1):
+                    if self._fechada:
+                        return
+                    try:
+                        info = self.gerenciador.obter_previsao_ia_epoca_jogo(j_item)
+                        if info is not None:
+                            previsoes_ia[ch] = info
+                    except Exception:
+                        pass
+                    if idx_p % 3 == 0 or idx_p == len(fila_pendentes_mando):
+                        _agendar_refresh_ui()
+
+            self._tarefas_pos_init.append(
+                lambda: threading.Thread(target=_worker_ia_ult5, daemon=True).start()
+            )
+
+    # ── TAB 2.6: TABELA DO CAMPEONATO / GRUPO / FASE DE LIGA / CHAVES ────────
     def _render_tab_tabela(self, parent):
         comp = self.jogo.get('Competicao')
         ano = self.jogo.get('Ano')
         data_jogo = self.jogo.get('Data_Datetime')
-        
-        if pd.isna(ano) or pd.isna(data_jogo) or not comp:
+        fase_atual = str(self.jogo.get('Fase_Formatada', '') or '').strip()
+
+        if pd.isna(ano) or not comp:
             tk.Label(parent, text="Dados insuficientes para gerar a tabela.", fg=THEME['text_primary'], bg=THEME['bg_card']).pack()
             return
-            
-        df_tab = self.gerenciador.obter_tabela_campeonato(comp, int(ano), data_jogo)
-        if df_tab.empty:
-            tk.Label(parent, text="Tabela não disponível para este campeonato/fase.", fg=THEME['text_primary'], bg=THEME['bg_card']).pack()
-            return
-            
-        tk.Label(parent, text=f"📋 Classificação - {comp} (até {data_jogo.strftime('%d/%m/%Y')})", font=FONTS['header'], fg=THEME['text_primary'], bg=THEME['bg_card']).pack(pady=(0, 10))
-        
-        cols = ('pos', 'time', 'p', 'j', 'v', 'e', 'd', 'gp', 'gc', 'sg')
-        tree = ttk.Treeview(parent, columns=cols, show='headings', height=20)
-        
-        headers = [
-            ('pos', 'Pos', 40, 'center'), ('time', 'Time', 180, 'w'),
-            ('p', 'Pts', 40, 'center'), ('j', 'J', 40, 'center'),
-            ('v', 'V', 40, 'center'), ('e', 'E', 40, 'center'),
-            ('d', 'D', 40, 'center'), ('gp', 'GP', 40, 'center'),
-            ('gc', 'GC', 40, 'center'), ('sg', 'SG', 40, 'center')
-        ]
-        
-        for c, n, w, a in headers:
-            tree.heading(c, text=n)
-            tree.column(c, width=w, anchor=a)
-            
+
         alvos_destaque = {
             canonicalizar_nome_time(str(self.jogo.get('Time da Casa', ''))),
             canonicalizar_nome_time(str(self.jogo.get('Time Visitante', ''))),
         }
+
+        df_tab = self.gerenciador.obter_tabela_campeonato(comp, int(ano), data_jogo, jogo_ref=self.jogo)
+        if df_tab.empty:
+            # Torneio 100% eliminatório (ex: Copa do Brasil): desenha a árvore completa de Chaves no Canvas!
+            df_comp_ano = self.gerenciador._obter_df_competicao_ano(comp, int(ano))
+            if not df_comp_ano.empty:
+                fases_ch = sorted(
+                    [str(f) for f in df_comp_ano['Fase_Formatada'].dropna().unique() if classificar_tipo_fase_copa(str(f)) == 'chave'],
+                    key=peso_ordem_fase
+                )
+                fases_dict = {}
+                for nf in fases_ch:
+                    chs = self.gerenciador.montar_chaves_eliminatorias(df_comp_ano[df_comp_ano['Fase_Formatada'] == nf], nome_fase=nf)
+                    if chs:
+                        fases_dict[nf] = chs
+                if fases_dict:
+                    def _abrir_rx_interno(oid: int):
+                        try:
+                            serie_alvo = df_comp_ano.loc[int(oid)]
+                            JanelaRaioXJogo(self, serie_alvo, self.gerenciador, modo_historico=True)
+                        except Exception:
+                            pass
+
+                    diag = DiagramaChavesMataMata(
+                        parent,
+                        titulo_torneio=f"{comp.upper()} ({int(ano)}) — ÁRVORE DO MATA-MATA",
+                        fases_chaves_dict=fases_dict,
+                        ao_abrir_raio_x=_abrir_rx_interno,
+                    )
+                    diag.pack(fill='both', expand=True)
+                    return
+
+            tk.Label(parent, text="Tabela não disponível para este campeonato/fase.", fg=THEME['text_primary'], bg=THEME['bg_card']).pack()
+            return
+
+        bloco_tit = df_tab.attrs.get('titulo_bloco', '')
+        sufixo_bloco = (
+            " • Fase de Liga (Pontos Corridos)" if bloco_tit == 'Fase de Liga'
+            else (f" • {bloco_tit}" if bloco_tit else "")
+        )
+        ate_str = f" (até {data_jogo.strftime('%d/%m/%Y')})" if pd.notna(data_jogo) else ""
+        tk.Label(
+            parent,
+            text=f"📋 Classificação — {comp}{sufixo_bloco}{ate_str}",
+            font=FONTS['header'], fg=THEME['text_primary'], bg=THEME['bg_card']
+        ).pack(pady=(0, 8))
+
+        cols = ('pos', 'time', 'p', 'j', 'v', 'e', 'd', 'gp', 'gc', 'sg')
+        tree = ttk.Treeview(parent, columns=cols, show='headings', height=20)
+
+        headers = [
+            ('pos', 'Pos', 46, 'center'), ('time', 'Time', 210, 'w'),
+            ('p', 'Pts', 48, 'center'), ('j', 'J', 44, 'center'),
+            ('v', 'V', 44, 'center'), ('e', 'E', 44, 'center'),
+            ('d', 'D', 44, 'center'), ('gp', 'GP', 48, 'center'),
+            ('gc', 'GC', 48, 'center'), ('sg', 'SG', 52, 'center')
+        ]
+
+        for c, n, w, a in headers:
+            tree.heading(c, text=n)
+            tree.column(c, width=w, anchor=a)
+
         for _, r in df_tab.iterrows():
-            vals = (r['Pos'], r['Time'], r['P'], r['J'], r['V'], r['E'], r['D'], r['GP'], r['GC'], r['SG'])
+            vals = (r['Pos'], r['Time'], r['P'], r['J'], r['V'], r['E'], r['D'], r['GP'], r['GC'], f"{int(r['SG']):+d}")
             tag = 'destaque' if canonicalizar_nome_time(str(r['Time'])) in alvos_destaque else ''
             tree.insert('', 'end', values=vals, tags=(tag,))
-            
+
         tree.tag_configure('destaque', background=THEME['bg_subtle'], foreground=THEME['accent_blue'])
-        
+
         vsb = ttk.Scrollbar(parent, orient='vertical', command=tree.yview)
         tree.configure(yscrollcommand=vsb.set)
         tree.pack(side='left', fill='both', expand=True)
@@ -714,7 +1223,8 @@ class JanelaRaioXJogo(tk.Toplevel):
             try:
                 self.config(cursor='watch')
                 self.update_idletasks()
-                serie_epoca = self.gerenciador.obter_jogo_historico_completo(jogo_h2h)
+                with self.gerenciador._lock_ia_epoca:
+                    serie_epoca = self.gerenciador.obter_jogo_historico_completo(jogo_h2h)
             except Exception as err:
                 messagebox.showerror("Erro ao Abrir Raio-X da Época", str(err), parent=self)
                 return
@@ -835,7 +1345,7 @@ class JanelaRaioXJogo(tk.Toplevel):
         soberba = float(self.jogo.get('Risco_Soberba', 0) or 0)
         alerta_copa = str(self.jogo.get('Alerta_Copa', '-') or '-')
 
-        if cal.get('tem_historico'):
+        if cal.get('tem_historico') or cal.get('pct_m') is not None:
             prob_m = float(cal['pct_m'])
             prob_e = float(cal['pct_e'])
             prob_v = float(cal['pct_v'])
@@ -910,7 +1420,15 @@ class JanelaRaioXJogo(tk.Toplevel):
         tk.Label(col_acertos, text=kpi_ac_txt, font=FONTS['card_kpi'], fg=cor_ac, bg=THEME['bg_subtle']).pack()
         tk.Label(col_acertos, text=sub_ac_txt, font=FONTS['badge'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']).pack()
 
-        rec_ia = recomendar_palpite_loteca_ia(prob_m, prob_e, prob_v, m_nome=m, v_nome=v, risco_soberba=soberba)
+        rec_ia = recomendar_palpite_loteca_ia(
+            prob_m, prob_e, prob_v,
+            m_nome=m, v_nome=v,
+            risco_soberba=soberba,
+            zebra_alta=bool(cal.get('zebra_alta', self.jogo.get('Zebra_Alta', False))),
+            lado_zebra=cal.get('lado_zebra'),
+            ult5_casa_m=self.ult5_casa_m_atual,
+            ult5_fora_v=self.ult5_fora_v_atual,
+        )
 
         sub_prob = tk.Frame(box_probs, bg=THEME['bg_subtle'], pady=1)
         sub_prob.pack(fill='x')

@@ -10,3 +10,7 @@ __pycache__/
 
 # Estado temporário em tempo de execução do Tor embutido
 .tor_bin/data/
+
+# Arquivos temporários locais
+agoravai99.txt
+

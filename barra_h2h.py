@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Widget Visual: Barra H2H Segmentada
+PROJETO CHRONOS — Widget Visual: Barra H2H Segmentada
 Canvas personalizado com proporções dinâmicas, percentuais e estética dark moderna.
 """
 

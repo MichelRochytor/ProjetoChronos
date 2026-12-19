@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Interface do Gerenciador de Importação e Links
+PROJETO CHRONOS — Interface do Gerenciador de Importação e Links
 Permite configurar URLs, pastas e anos de todos os campeonatos (incluindo estaduais),
 controlar quantidade totalmente livre de navegadores headless em segundo plano e acompanhar progresso em tempo real.
 """

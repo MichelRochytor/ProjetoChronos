@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Configurações, Temas e Paleta Visual
+PROJETO CHRONOS — Configurações, Temas e Paleta Visual
 Dark Theme Analytics (Moderno e Elegante)
 """
 

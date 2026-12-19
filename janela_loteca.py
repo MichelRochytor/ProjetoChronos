@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Interface Gráfica dos Concursos da Loteca (Caixa)
+PROJETO CHRONOS — Interface Gráfica dos Concursos da Loteca (Caixa)
 Exibição visual do concurso atual aberto para apostas (programação ativa),
 simulador de volante interativo (cálculo oficial de duplos, triplos e custo da aposta),
 navegação completa pelo histórico de concursos anteriores, colunas vencedoras,
@@ -15,9 +15,16 @@ from tkinter import ttk, messagebox, filedialog
 from datetime import datetime
 
 from config import THEME, FONTS
+from gerenciador_dados import GerenciadorDados
 from raspador_loteca import RaspadorLoteca
 from gerenciador_palpites import GerenciadorPalpitesLoteca
-from modais_loteca import ModalSalvarPalpite, ModalConferenciaLoteca, ModalMeusPalpitesLoteca
+from ia_loteca import analisar_concurso_loteca_ia, montar_volante_ia
+from modais_loteca import (
+    ModalSalvarPalpite,
+    ModalConferenciaLoteca,
+    ModalMeusPalpitesLoteca,
+    ModalPalpiteIALoteca,
+)
 
 
 class JanelaLotecaConcursos(tk.Toplevel):
@@ -29,14 +36,21 @@ class JanelaLotecaConcursos(tk.Toplevel):
     - Permite copiar o volante formatado ou exportar histórico em lote para CSV.
     """
 
-    def __init__(self, parent, raspador_loteca: RaspadorLoteca = None, ao_selecionar_jogo_callback = None):
+    def __init__(
+        self,
+        parent,
+        raspador_loteca: RaspadorLoteca = None,
+        ao_selecionar_jogo_callback = None,
+        gerenciador: GerenciadorDados = None,
+    ):
         super().__init__(parent)
         self.raspador = raspador_loteca or RaspadorLoteca()
         self.ao_selecionar_jogo_callback = ao_selecionar_jogo_callback
+        self.gerenciador = gerenciador or GerenciadorDados()
 
         self.title("🎟️ LOTECA CAIXA — Concurso Atual Aberto & Histórico de Resultados")
-        self.geometry("1220x840")
-        self.minsize(1060, 700)
+        self.geometry("1280x880")
+        self.minsize(1100, 730)
         self.configure(bg=THEME['bg_main'])
         #self.transient(parent)
 
@@ -50,6 +64,17 @@ class JanelaLotecaConcursos(tk.Toplevel):
         self.concurso_exibido_numero = None
         self.concurso_dados = {}
         self.var_num_busca = tk.StringVar()
+
+        # Estado da IA da Loteca
+        self._cache_indices_ia = {}
+        self._cache_analises_ia = {}
+        self.analise_ia_atual = None
+        self.volante_ia_preview = None
+        self._ia_carregando = False
+        self._acao_pos_ia = None
+        self.var_ia_max_duplos = tk.StringVar(value="6")
+        self.var_ia_max_triplos = tk.StringVar(value="0")
+        self.var_ia_auto_apostar = tk.BooleanVar(value=False)
 
         # Estado do Volante de Apostas (Seq 1..14 -> set de colunas {'1', 'X', '2'})
         self.palpites_usuario = {i: set() for i in range(1, 15)}
@@ -92,7 +117,7 @@ class JanelaLotecaConcursos(tk.Toplevel):
             ph = parent.winfo_height()
             px = parent.winfo_rootx()
             py = parent.winfo_rooty()
-            w, h = 1220, 840
+            w, h = 1280, 880
             x = px + max(0, (pw - w) // 2)
             y = py + max(0, (ph - h) // 2)
             self.geometry(f"{w}x{h}+{x}+{y}")
@@ -228,21 +253,22 @@ class JanelaLotecaConcursos(tk.Toplevel):
         self.lbl_instrucao_tabela.pack(side='right')
 
         # Treeview da Grade de Jogos
-        colunas = ('seq','placar', 'mandante','col1', 'colX', 'col2', 'visitante', 'dia_data', 'campeonato')
+        colunas = ('seq', 'placar', 'mandante', 'col1', 'colX', 'col2', 'visitante', 'palpite_ia', 'dia_data', 'campeonato')
         self.tree_jogos = ttk.Treeview(
             tabela_frame, columns=colunas, show='headings', selectmode='browse', height=14
         )
 
         headers = [
-            ('seq', 'Jogo', 60, 'center'),
+            ('seq', 'Jogo', 56, 'center'),
             ('placar', 'Palpite / Placar', 110, 'center'),
-            ('mandante', 'Mandante (Time 1)', 220, 'w'),
-            ('col1', '[ 1 ] Casa', 75, 'center'),
-            ('colX', '[ X ] Empate', 75, 'center'),
-            ('col2', '[ 2 ] Fora', 75, 'center'),
-            ('visitante', 'Visitante (Time 2)', 220, 'w'),
-            ('dia_data', 'Data / Dia', 150, 'center'),
-            ('campeonato', 'Competição', 180, 'w'),
+            ('mandante', 'Mandante (Time 1)', 200, 'w'),
+            ('col1', '[ 1 ] Casa', 70, 'center'),
+            ('colX', '[ X ] Empate', 72, 'center'),
+            ('col2', '[ 2 ] Fora', 70, 'center'),
+            ('visitante', 'Visitante (Time 2)', 200, 'w'),
+            ('palpite_ia', '🧠 Palpite IA', 128, 'center'),
+            ('dia_data', 'Data / Dia', 135, 'center'),
+            ('campeonato', 'Competição', 155, 'w'),
         ]
 
         for col_id, col_name, width, align in headers:
@@ -321,6 +347,89 @@ class JanelaLotecaConcursos(tk.Toplevel):
             linha1, text="🎲 Surpresinha (R$ 3,00)", command=lambda: self._gerar_surpresinha(qtd_duplos=1),
             bg=THEME['bg_subtle'], fg=THEME['win'], font=FONTS['badge'], relief='flat', padx=7, pady=2, cursor='hand2'
         ).pack(side='right', padx=2)
+
+        # Linha 1.5: Barra da IA da Loteca (Ver Palpite IA + Apostar Sozinho + Limites de Duplos/Triplos)
+        linha_ia = tk.Frame(
+            self.volante_frame, bg=THEME['bg_subtle'], padx=10, pady=6,
+            highlightbackground=THEME['accent_indigo'], highlightthickness=1
+        )
+        linha_ia.pack(fill='x', pady=(2, 5))
+
+        tk.Label(
+            linha_ia, text="🧠 IA LOTECA:", font=FONTS['body_b'],
+            fg=THEME['accent_blue'], bg=THEME['bg_subtle']
+        ).pack(side='left', padx=(0, 6))
+
+        btn_ia_preset = {'relief': 'flat', 'font': FONTS['badge'], 'padx': 8, 'pady': 2, 'cursor': 'hand2'}
+        tk.Button(
+            linha_ia, text="Até 6 Duplos",
+            command=lambda: self._definir_preset_ia(6, 0),
+            bg='#065f46', fg='#34d399', **btn_ia_preset
+        ).pack(side='left', padx=2)
+
+        tk.Button(
+            linha_ia, text="Até 4 Triplos",
+            command=lambda: self._definir_preset_ia(0, 4),
+            bg='#581c87', fg='#c084fc', **btn_ia_preset
+        ).pack(side='left', padx=2)
+
+        tk.Label(
+            linha_ia, text="Máx. Duplos:", font=FONTS['badge'],
+            fg=THEME['text_secondary'], bg=THEME['bg_subtle']
+        ).pack(side='left', padx=(8, 3))
+        self.sp_ia_duplos = tk.Spinbox(
+            linha_ia, from_=0, to=14, width=3, textvariable=self.var_ia_max_duplos,
+            font=FONTS['body_b'], bg=THEME['bg_main'], fg=THEME['text_primary'],
+            buttonbackground=THEME['bg_card'], insertbackground='#ffffff',
+            relief='flat', highlightbackground=THEME['border'], highlightthickness=1,
+            command=self._ao_alterar_limites_ia
+        )
+        self.sp_ia_duplos.pack(side='left', padx=(0, 6))
+
+        tk.Label(
+            linha_ia, text="Máx. Triplos:", font=FONTS['badge'],
+            fg=THEME['text_secondary'], bg=THEME['bg_subtle']
+        ).pack(side='left', padx=(4, 3))
+        self.sp_ia_triplos = tk.Spinbox(
+            linha_ia, from_=0, to=14, width=3, textvariable=self.var_ia_max_triplos,
+            font=FONTS['body_b'], bg=THEME['bg_main'], fg=THEME['text_primary'],
+            buttonbackground=THEME['bg_card'], insertbackground='#ffffff',
+            relief='flat', highlightbackground=THEME['border'], highlightthickness=1,
+            command=self._ao_alterar_limites_ia
+        )
+        self.sp_ia_triplos.pack(side='left', padx=(0, 8))
+
+        self.var_ia_max_duplos.trace_add('write', lambda *_: self._ao_alterar_limites_ia())
+        self.var_ia_max_triplos.trace_add('write', lambda *_: self._ao_alterar_limites_ia())
+
+        self.chk_ia_auto = tk.Checkbutton(
+            linha_ia, text="⚡ Auto-apostar IA", variable=self.var_ia_auto_apostar,
+            command=self._ao_alternar_auto_apostar_ia,
+            bg=THEME['bg_subtle'], fg=THEME['text_primary'],
+            selectcolor=THEME['bg_main'], activebackground=THEME['bg_subtle'],
+            activeforeground=THEME['accent_blue'], font=FONTS['badge'], cursor='hand2'
+        )
+        self.chk_ia_auto.pack(side='left', padx=(4, 8))
+
+        self.lbl_status_ia = tk.Label(
+            linha_ia, text="⏳ Aguardando concurso...",
+            font=FONTS['subtitle'], fg=THEME['text_secondary'], bg=THEME['bg_subtle']
+        )
+        self.lbl_status_ia.pack(side='left', padx=(4, 6))
+
+        self.btn_ia_apostar = tk.Button(
+            linha_ia, text="🤖 IA Apostar Sozinha", command=self._apostar_sozinho_ia,
+            bg=THEME['win'], fg='#ffffff', font=FONTS['body_b'],
+            relief='flat', padx=11, pady=3, cursor='hand2', activebackground='#059669'
+        )
+        self.btn_ia_apostar.pack(side='right', padx=2)
+
+        self.btn_ver_palpite_ia = tk.Button(
+            linha_ia, text="👁️ Ver Palpite IA", command=self._ver_palpite_ia,
+            bg=THEME['accent_indigo'], fg='#ffffff', font=FONTS['body_b'],
+            relief='flat', padx=11, pady=3, cursor='hand2', activebackground='#4f46e5'
+        )
+        self.btn_ver_palpite_ia.pack(side='right', padx=3)
 
         # Linha 2: Ações de Simulação, Salvar Palpite e Conferir Resultados
         linha2 = tk.Frame(self.volante_frame, bg=THEME['bg_card'])
@@ -584,6 +693,212 @@ class JanelaLotecaConcursos(tk.Toplevel):
             prox_dt = dados.get('data_proximo', '')
             self.lbl_prox_info.config(text=f"Próximo Concurso {prox_num} em {prox_dt}")
 
+        # 4. Dispara análise automática da IA em background para os 14 jogos do concurso
+        self._iniciar_analise_ia_concurso(dados)
+
+    # ── MÉTODOS DA IA DA LOTECA (VER PALPITE + APOSTAR SOZINHO) ────────────
+    def _ler_limites_ia(self) -> tuple[int, int]:
+        """Lê os limites máximos de Duplos e Triplos digitados pelo usuário (0..14)."""
+        def _parse(var, padrao):
+            txt = str(var.get() or '').strip()
+            if not txt:
+                return 0
+            try:
+                return max(0, min(14, int(txt)))
+            except ValueError:
+                return padrao
+        return _parse(self.var_ia_max_duplos, 6), _parse(self.var_ia_max_triplos, 0)
+
+    def _definir_preset_ia(self, max_d: int, max_t: int):
+        """Aplica preset rápido (ex: Até 6 Duplos ou Até 4 Triplos) e atualiza a prévia da IA."""
+        self.var_ia_max_duplos.set(str(max_d))
+        self.var_ia_max_triplos.set(str(max_t))
+        self._ao_alterar_limites_ia()
+
+    def _ao_alterar_limites_ia(self):
+        """Recalcula a prévia do volante IA e atualiza a coluna Palpite IA na tabela."""
+        if not self.analise_ia_atual:
+            return
+        max_d, max_t = self._ler_limites_ia()
+        self.volante_ia_preview = montar_volante_ia(
+            self.analise_ia_atual.get('jogos', []),
+            max_duplos=max_d,
+            max_triplos=max_t,
+        )
+        v = self.volante_ia_preview
+        cor_st = THEME['draw'] if v['excede_limite_caixa'] else THEME['win']
+        p13_pct = v.get('prob_13_ou_14', 0.0) * 100.0
+        self.lbl_status_ia.config(
+            text=f"✅ {v['duplos']}D•{v['triplos']}T (R$ {v['custo']:,.2f} • P13+: {p13_pct:.1f}%)",
+            fg=cor_st
+        )
+        for seq in range(1, 15):
+            self._atualizar_linha_jogo(seq)
+
+    def _ao_alternar_auto_apostar_ia(self):
+        """Se o usuário ativar Auto-apostar IA com análise já pronta, aplica imediatamente."""
+        if self.var_ia_auto_apostar.get() and self.analise_ia_atual:
+            self._apostar_sozinho_ia()
+
+    def _iniciar_analise_ia_concurso(self, dados: dict):
+        """Calcula em thread de fundo a análise da IA para os 14 jogos do concurso exibido."""
+        num = dados.get('numero')
+        jogos = dados.get('jogos', [])
+        if not num or not jogos:
+            self.analise_ia_atual = None
+            self.volante_ia_preview = None
+            self.lbl_status_ia.config(text="⚠️ Sem jogos para IA", fg=THEME['text_muted'])
+            return
+
+        if num in self._cache_analises_ia:
+            self._ao_concluir_analise_ia(num, self._cache_analises_ia[num])
+            return
+
+        self.analise_ia_atual = None
+        self.volante_ia_preview = None
+        self._ia_carregando = True
+        self.lbl_status_ia.config(text="🔄 Calculando IA (42 features + H2H)...", fg=THEME['accent_blue'])
+        for seq in range(1, 15):
+            self._atualizar_linha_jogo(seq)
+
+        dados_copia = dict(dados)
+
+        def _tarefa_ia():
+            try:
+                analise = analisar_concurso_loteca_ia(
+                    self.gerenciador, dados_copia, cache_indices=self._cache_indices_ia
+                )
+                self._despachar_para_main(self._ao_concluir_analise_ia, num, analise)
+            except Exception as exc:
+                self._despachar_para_main(self._ao_falhar_analise_ia, num, str(exc))
+
+        threading.Thread(target=_tarefa_ia, daemon=True).start()
+
+    def _ao_falhar_analise_ia(self, num: int, erro_msg: str):
+        if num != self.concurso_exibido_numero:
+            return
+        self._ia_carregando = False
+        self._acao_pos_ia = None
+        self.lbl_status_ia.config(text="⚠️ Erro ao calcular IA", fg=THEME['loss'])
+        for seq in range(1, 15):
+            self._atualizar_linha_jogo(seq)
+
+    def _ao_concluir_analise_ia(self, num: int, analise: dict):
+        self._cache_analises_ia[num] = analise
+        if num != self.concurso_exibido_numero:
+            return
+
+        self._ia_carregando = False
+        self.analise_ia_atual = analise
+        self._ao_alterar_limites_ia()
+
+        acao = self._acao_pos_ia
+        self._acao_pos_ia = None
+
+        if acao == 'abrir_modal':
+            self._ver_palpite_ia()
+        elif acao == 'apostar' or self.var_ia_auto_apostar.get():
+            self._apostar_sozinho_ia()
+
+    def _formatar_celula_palpite_ia(self, seq: int) -> str:
+        """Texto exibido na coluna '🧠 Palpite IA' para o jogo informado."""
+        if self._ia_carregando:
+            return "⏳ Calculando..."
+        if not self.volante_ia_preview:
+            return "-"
+        det = self.volante_ia_preview.get('detalhes', {}).get(seq)
+        if not det:
+            return "-"
+        tipo = det['tipo']
+        cod = det['codigo']
+        j = det['jogo']
+        icone = "🚨" if j.get('zebra_alta') else "🧠"
+        if tipo == 'TRIPLO':
+            return f"{icone} [1X2] Triplo"
+        if tipo == 'DUPLO':
+            return f"{icone} [{cod}] {j.get('cobertura_duplo', 0):.1%}"
+        return f"{icone} [{cod}] {j.get('prob_lider', 0):.1%}"
+
+    def _ver_palpite_ia(self):
+        """Abre a modal detalhada com o palpite da IA, probabilidades e últimos 5 jogos gerais."""
+        if not self.concurso_dados.get('jogos'):
+            messagebox.showwarning("Aguarde", "Nenhum concurso carregado no momento.", parent=self)
+            return
+
+        if self._ia_carregando or not self.analise_ia_atual:
+            self._acao_pos_ia = 'abrir_modal'
+            if not self._ia_carregando:
+                self._iniciar_analise_ia_concurso(self.concurso_dados)
+            self.lbl_status_ia.config(text="🔄 Calculando IA para exibir palpites...", fg=THEME['accent_blue'])
+            return
+
+        max_d, max_t = self._ler_limites_ia()
+        ModalPalpiteIALoteca(
+            parent=self,
+            analise_ia=self.analise_ia_atual,
+            max_duplos_inicial=max_d,
+            max_triplos_inicial=max_t,
+            ao_aplicar_volante=self._aplicar_volante_ia,
+            ao_aplicar_e_salvar=self._aplicar_e_salvar_volante_ia,
+        )
+
+    def _apostar_sozinho_ia(self):
+        """Deixa a IA preencher automaticamente os 14 jogos do volante dentro dos limites escolhidos."""
+        if not self.concurso_dados.get('jogos'):
+            messagebox.showwarning("Aguarde", "Nenhum concurso carregado para apostar.", parent=self)
+            return
+
+        if self._ia_carregando or not self.analise_ia_atual:
+            self._acao_pos_ia = 'apostar'
+            if not self._ia_carregando:
+                self._iniciar_analise_ia_concurso(self.concurso_dados)
+            self.lbl_status_ia.config(text="🔄 Calculando IA para apostar sozinha...", fg=THEME['accent_blue'])
+            return
+
+        max_d, max_t = self._ler_limites_ia()
+        vol = montar_volante_ia(
+            self.analise_ia_atual.get('jogos', []),
+            max_duplos=max_d,
+            max_triplos=max_t,
+        )
+        self._aplicar_volante_ia(vol, max_d, max_t)
+
+    def _aplicar_volante_ia(self, volante_ia: dict, max_d: int = None, max_t: int = None):
+        """Aplica o volante gerado pela IA na grade e atualiza todos os KPIs."""
+        if max_d is not None:
+            self.var_ia_max_duplos.set(str(max_d))
+        if max_t is not None:
+            self.var_ia_max_triplos.set(str(max_t))
+
+        self.volante_ia_preview = volante_ia
+        palpites_ia = volante_ia.get('palpites', {})
+        for seq in range(1, 15):
+            self.palpites_usuario[seq] = set(palpites_ia.get(seq, set()))
+            self._atualizar_linha_jogo(seq)
+
+        d_usados = volante_ia.get('duplos', 0)
+        t_usados = volante_ia.get('triplos', 0)
+        s_usados = volante_ia.get('secos', 0)
+        custo = volante_ia.get('custo', 3.0)
+        self.palpite_em_edicao_nome = f"IA ({d_usados}D {t_usados}T)"
+        self._atualizar_resumo_volante()
+        self._atualizar_label_jogo_selecionado(self.jogo_selecionado_seq)
+
+        eh_aberto = bool(self.concurso_dados.get('aberto_para_apostas', False))
+        sufixo = (
+            "Clique em '💾 Salvar Palpite' para guardar!"
+            if eh_aberto
+            else "Clique em '🎯 Conferir Palpite' para ver quantos a IA acertou!"
+        )
+        self.lbl_modo_simulador.config(
+            text=f"🤖 IA apostou sozinha: {s_usados}S • {d_usados}D • {t_usados}T (R$ {custo:,.2f}) — {sufixo}"
+        )
+
+    def _aplicar_e_salvar_volante_ia(self, volante_ia: dict, max_d: int = None, max_t: int = None):
+        """Aplica o volante gerado pela IA e abre imediatamente o diálogo de salvar palpite."""
+        self._aplicar_volante_ia(volante_ia, max_d, max_t)
+        self._salvar_palpite_db()
+
     # ── MÉTODOS DO SIMULADOR DE VOLANTE (INTERATIVIDADE) ───────────────────
     def _obter_valores_e_tag_linha(self, seq: int, jogo: dict, eh_aberto: bool) -> tuple:
         """Formata os valores e a tag de uma linha da grade da Loteca conforme o modo e palpites."""
@@ -591,6 +906,7 @@ class JanelaLotecaConcursos(tk.Toplevel):
         mandante = jogo.get('mandante_completo')
         visitante = jogo.get('visitante_completo')
         coluna_oficial = str(jogo.get('coluna', '-')).strip()
+        palpite_ia_str = self._formatar_celula_palpite_ia(seq)
         dia_data = f"{jogo.get('data_jogo', '')} ({jogo.get('dia_semana', '')})".strip()
         campeonato = jogo.get('campeonato', '') or 'Loteca'
 
@@ -614,7 +930,8 @@ class JanelaLotecaConcursos(tk.Toplevel):
                 tag = 'palpite_triplo'
 
             valores = (
-                f"Jogo {seq}", status_palpite, mandante, col1_str, colX_str, col2_str, visitante, dia_data, campeonato
+                f"Jogo {seq}", status_palpite, mandante, col1_str, colX_str, col2_str,
+                visitante, palpite_ia_str, dia_data, campeonato
             )
         else:
             placar = jogo.get('placar_str', '- x -')
@@ -633,7 +950,7 @@ class JanelaLotecaConcursos(tk.Toplevel):
 
                 valores = (
                     f"Jogo {seq}", placar, mandante, col1_str or "-", colX_str or "-", col2_str or "-",
-                    visitante, dia_data, campeonato
+                    visitante, palpite_ia_str, dia_data, campeonato
                 )
             else:
                 def _marca(c):
@@ -664,7 +981,7 @@ class JanelaLotecaConcursos(tk.Toplevel):
 
                 valores = (
                     f"Jogo {seq}", status_palpite, mandante, col1_str, colX_str, col2_str,
-                    visitante, dia_data, campeonato
+                    visitante, palpite_ia_str, dia_data, campeonato
                 )
 
         return valores, (tag,)

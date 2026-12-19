@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Módulo de Raspagem O Gol 2.0 Unificado
+PROJETO CHRONOS — Módulo de Raspagem O Gol 2.0 Unificado
 Extração paralela com quantidade totalmente livre de navegadores em segundo plano (Headless Chrome),
 configuração LITE ultra-leve idêntica ao Raspador 2.0, pausas adequadas para renderização completa
 e fila dinâmica de trabalho (Queue).

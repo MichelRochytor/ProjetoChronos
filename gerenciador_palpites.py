@@ -1,5 +1,5 @@
 """
-LOTECA ANALYTICS PRO — Gerenciador e Persistência de Palpites da Loteca
+PROJETO CHRONOS — Gerenciador e Persistência de Palpites da Loteca
 Armazena bilhetes/palpites gerados pelo usuário, permite salvar apostas para
 concursos futuros, listar apostas anteriores e conferir automaticamente os acertos
 quando os resultados oficiais da Caixa forem publicados.

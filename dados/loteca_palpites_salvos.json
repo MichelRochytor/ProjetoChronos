@@ -308,6 +308,313 @@
         "NAPOLI x MILAN",
         "REAL MADRID x OSASUNA"
       ]
+    },
+    {
+      "id": "palpite_1289_1797212427_2",
+      "numero_concurso": 1289,
+      "nome": "Aposta 2 (6D 0T)",
+      "data_criacao": "13/12/2026 22:40",
+      "timestamp": 1797212427,
+      "palpites": {
+        "1": [
+          "2",
+          "X"
+        ],
+        "2": [
+          "1",
+          "X"
+        ],
+        "3": [
+          "1"
+        ],
+        "4": [
+          "2",
+          "X"
+        ],
+        "5": [
+          "1"
+        ],
+        "6": [
+          "1"
+        ],
+        "7": [
+          "1"
+        ],
+        "8": [
+          "2",
+          "X"
+        ],
+        "9": [
+          "1",
+          "X"
+        ],
+        "10": [
+          "1"
+        ],
+        "11": [
+          "2"
+        ],
+        "12": [
+          "1"
+        ],
+        "13": [
+          "2",
+          "X"
+        ],
+        "14": [
+          "1"
+        ]
+      },
+      "custo": 96.0,
+      "combinacoes": 64,
+      "secos": 8,
+      "duplos": 6,
+      "triplos": 0,
+      "times_resumo": [
+        "MANCHESTER CITY x CHELSEA",
+        "LIVERPOOL x LEEDS UNITED",
+        "VILLARREAL x RAYO VALLECANO",
+        "MALAGA x BARCELONA",
+        "COMO x BOLOGNA",
+        "LAZIO x ROMA",
+        "ARSENAL x BOURNEMOUTH",
+        "BRIGHTON x EVERTON",
+        "ATLETICO MADRID x VALENCIA CLUB",
+        "INTER DE MILAO x TORINO",
+        "CRYSTAL PALACE x MANCHESTER UNITED",
+        "LYON x OLYMP DE MARSELHA",
+        "NAPOLI x MILAN",
+        "REAL MADRID x OSASUNA"
+      ]
+    },
+    {
+      "id": "palpite_1289_1797246205_3",
+      "numero_concurso": 1289,
+      "nome": "Aposta 3 (6D 0T)",
+      "data_criacao": "14/12/2026 08:03",
+      "timestamp": 1797246205,
+      "palpites": {
+        "1": [
+          "X"
+        ],
+        "2": [
+          "X"
+        ],
+        "3": [
+          "1",
+          "X"
+        ],
+        "4": [
+          "2",
+          "X"
+        ],
+        "5": [
+          "1",
+          "X"
+        ],
+        "6": [
+          "1"
+        ],
+        "7": [
+          "1",
+          "X"
+        ],
+        "8": [
+          "1"
+        ],
+        "9": [
+          "1",
+          "X"
+        ],
+        "10": [
+          "1",
+          "X"
+        ],
+        "11": [
+          "2"
+        ],
+        "12": [
+          "X"
+        ],
+        "13": [
+          "X"
+        ],
+        "14": [
+          "1"
+        ]
+      },
+      "custo": 96.0,
+      "combinacoes": 64,
+      "secos": 8,
+      "duplos": 6,
+      "triplos": 0,
+      "times_resumo": [
+        "MANCHESTER CITY x CHELSEA",
+        "LIVERPOOL x LEEDS UNITED",
+        "VILLARREAL x RAYO VALLECANO",
+        "MALAGA x BARCELONA",
+        "COMO x BOLOGNA",
+        "LAZIO x ROMA",
+        "ARSENAL x BOURNEMOUTH",
+        "BRIGHTON x EVERTON",
+        "ATLETICO MADRID x VALENCIA CLUB",
+        "INTER DE MILAO x TORINO",
+        "CRYSTAL PALACE x MANCHESTER UNITED",
+        "LYON x OLYMP DE MARSELHA",
+        "NAPOLI x MILAN",
+        "REAL MADRID x OSASUNA"
+      ]
+    }
+  ],
+  "1290": [
+    {
+      "id": "palpite_1290_1797451025_1",
+      "numero_concurso": 1290,
+      "nome": "jogo novo tudo seco",
+      "data_criacao": "16/12/2026 16:57",
+      "timestamp": 1797451025,
+      "palpites": {
+        "1": [
+          "1"
+        ],
+        "2": [
+          "1"
+        ],
+        "3": [
+          "X"
+        ],
+        "4": [
+          "1"
+        ],
+        "5": [
+          "1"
+        ],
+        "6": [
+          "X"
+        ],
+        "7": [
+          "X"
+        ],
+        "8": [
+          "1"
+        ],
+        "9": [
+          "2"
+        ],
+        "10": [
+          "1"
+        ],
+        "11": [
+          "1"
+        ],
+        "12": [
+          "X"
+        ],
+        "13": [
+          "2"
+        ],
+        "14": [
+          "2"
+        ]
+      },
+      "custo": 3.0,
+      "combinacoes": 1,
+      "secos": 14,
+      "duplos": 0,
+      "triplos": 0,
+      "times_resumo": [
+        "BARCELONA x REAL SOCIEDAD",
+        "ROMA x JUVENTUS",
+        "FIORENTINA x BOLOGNA",
+        "RAYO VALLECANO x MALAGA",
+        "BRIGHTON x IPSWICH",
+        "NOTTINGHAM FOREST x EVERTON",
+        "SUNDERLAND x CRYSTAL PALACE",
+        "TORINO x CAGLIARI CALCIO",
+        "CELTA DE VIGO x ATLETICO MADRID",
+        "ARSENAL x MANCHESTER UNITED",
+        "GENOA x UDINESE",
+        "ATALANTA BERGAMAS x NAPOLI",
+        "CHELSEA x ASTON VILLA",
+        "ATHLETIC BILBAO x REAL BETIS"
+      ]
+    },
+    {
+      "id": "palpite_1290_1797612341_2",
+      "numero_concurso": 1290,
+      "nome": "Aposta 2 (5D 0T)",
+      "data_criacao": "18/12/2026 13:45",
+      "timestamp": 1797612341,
+      "palpites": {
+        "1": [
+          "1"
+        ],
+        "2": [
+          "1",
+          "X"
+        ],
+        "3": [
+          "2",
+          "X"
+        ],
+        "4": [
+          "1"
+        ],
+        "5": [
+          "1"
+        ],
+        "6": [
+          "X"
+        ],
+        "7": [
+          "X"
+        ],
+        "8": [
+          "1",
+          "X"
+        ],
+        "9": [
+          "2"
+        ],
+        "10": [
+          "1",
+          "X"
+        ],
+        "11": [
+          "1",
+          "X"
+        ],
+        "12": [
+          "X"
+        ],
+        "13": [
+          "X"
+        ],
+        "14": [
+          "X"
+        ]
+      },
+      "custo": 48.0,
+      "combinacoes": 32,
+      "secos": 9,
+      "duplos": 5,
+      "triplos": 0,
+      "times_resumo": [
+        "BARCELONA x REAL SOCIEDAD",
+        "ROMA x JUVENTUS",
+        "FIORENTINA x BOLOGNA",
+        "RAYO VALLECANO x MALAGA",
+        "BRIGHTON x IPSWICH",
+        "NOTTINGHAM FOREST x EVERTON",
+        "SUNDERLAND x CRYSTAL PALACE",
+        "TORINO x CAGLIARI CALCIO",
+        "CELTA DE VIGO x ATLETICO MADRID",
+        "ARSENAL x MANCHESTER UNITED",
+        "GENOA x UDINESE",
+        "ATALANTA BERGAMAS x NAPOLI",
+        "CHELSEA x ASTON VILLA",
+        "ATHLETIC BILBAO x REAL BETIS"
+      ]
     }
   ]
 }

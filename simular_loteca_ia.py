@@ -1,5 +1,5 @@
 """
-Projeto Chronos — Simulador Retroativo da IA nas últimas N rodadas da Loteca.
+PROJETO CHRONOS — Simulador Retroativo da IA nas últimas N rodadas da Loteca.
 
 Para cada concurso apurado:
   1. Localiza cada um dos 14 jogos no acervo histórico (data ±3 dias + nome canônico/aproximado).
@@ -461,120 +461,343 @@ def prever_por_times_acervo(g: GerenciadorDados, m: str, v: str, dt: datetime) -
     }
 
 
-# ── 4. Simulação ──────────────────────────────────────────────────────────────
-def simular(qtd: int = 500) -> dict:
-    concursos = baixar_concursos(qtd)
+# ── 4. Filtro de Seleções Nacionais & Simulação Oficial (Motor Completo IA) ───
+UFS_BRASIL = {
+    'AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT',
+    'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO',
+}
+
+SELECOES_NACIONAIS_NORM = {
+    'africa do sul', 'albania', 'alemanha', 'andorra', 'angola', 'arabia saudita', 'argelia',
+    'argentina', 'armenia', 'australia', 'austria', 'azerbaijao', 'belgica', 'bielorrussia',
+    'bolivia', 'bosnia', 'bosnia herzegovin', 'bosnia e herzegovina', 'brasil', 'bulgaria',
+    'cabo verde', 'camaroes', 'canada', 'catar', 'qatar', 'cazaquistao', 'chile', 'china',
+    'chipre', 'colombia', 'congo', 'coreia do sul', 'coreia do norte', 'costa do marfim',
+    'costa rica', 'croacia', 'curacao', 'dinamarca', 'egito', 'el salvador', 'emirados arabes',
+    'equador', 'escocia', 'escocia sct', 'eslovaquia', 'eslovenia', 'espanha', 'estados unidos',
+    'eua', 'estonia', 'finlandia', 'franca', 'gabao', 'gana', 'georgia', 'gibraltar', 'grecia',
+    'guadalupe', 'guatemala', 'guine', 'guinea bissau', 'guine bissau', 'haiti', 'holanda',
+    'paises baixos', 'honduras', 'hungria', 'ilhas faroe', 'inglaterra', 'ira', 'iraque',
+    'irlanda', 'irlanda do norte', 'islandia', 'israel', 'italia', 'jamaica', 'japao',
+    'jordania', 'kosovo', 'letonia', 'liechtenstein', 'lituania', 'luxemburgo',
+    'macedonia do nort', 'macedonia do norte', 'malta', 'marrocos', 'mexico', 'moldavia',
+    'montenegro', 'nicaragua', 'nigeria', 'noruega', 'nova zelandia', 'pais de gales',
+    'panama', 'paraguai', 'peru', 'polonia', 'portugal', 'quenia', 'republica tcheca',
+    'tchequia', 'romenia', 'russia', 'san marino', 'senegal', 'servia', 'servia ser',
+    'singapura', 'suecia', 'suica', 'tunisia', 'turquia', 'ucrania', 'uruguai',
+    'uzbequistao', 'uzbequistao uzb', 'venezuela', 'zambia',
+}
+
+
+def detectar_jogos_selecao(concurso: dict) -> list[str]:
+    """
+    Retorna lista de jogos de seleções nacionais encontrados no concurso.
+    Times com UF brasileira válida (ex.: BRASIL/RS = Brasil de Pelotas) são clubes e nunca são anulados.
+    """
+    achados = []
+    for j in concurso.get('jogos', []):
+        for kt, ku in (('mandante', 'uf_mandante'), ('visitante', 'uf_visitante')):
+            t = str(j.get(kt, '') or '').strip()
+            u = str(j.get(ku, '') or '').strip().upper()
+            if u in UFS_BRASIL:
+                continue
+            tn = _norm(t)
+            tn_limpo = (
+                tn.replace(' fem', '')
+                .replace(' sub20', '')
+                .replace(' sub 20', '')
+                .replace(' sub23', '')
+                .replace(' sub 23', '')
+                .replace(' olimpica', '')
+                .strip()
+            )
+            if tn in SELECOES_NACIONAIS_NORM or tn_limpo in SELECOES_NACIONAIS_NORM:
+                achados.append(f"J{j.get('seq')}: {j.get('mandante')} x {j.get('visitante')}")
+                break
+    return achados
+
+
+def _classificar_regime_decisao(ja: dict) -> str:
+    """Classifica qual regra tática principal governou a decisão da IA na partida."""
+    zeb = str(ja.get('zebra', '') or '')
+    if zeb.startswith('Descartada') and '20' in zeb:
+        return 'desc_20'
+    if zeb.startswith('Descartada'):
+        return 'desc_mando'
+    if ja.get('zebra_alta'):
+        return 'zebra_ativa'
+    if 'Empate Provável' in zeb or ('Ambos c/ Copa' in zeb and ja.get('codigo_seco') == 'X'):
+        return 'ambos_emp'
+    if 'Ambos c/ Copa' in zeb:
+        return 'ambos_mando'
+    return 'livre'
+
+
+_SIM_STATE = {}
+
+
+def _worker_simular_concurso(item: tuple) -> tuple[dict, int, int, int]:
+    """Worker paralelo (fork COW no Linux) para simular 1 concurso completo com zero data leakage."""
+    c, dt_treino = item
+    g = _SIM_STATE['g']
+    cache_indices = _SIM_STATE['cache_indices']
+    analisar_fn = _SIM_STATE['analisar_fn']
+    montar_fn = _SIM_STATE['montar_fn']
+
+    dt_ap = str(c.get('data_apuracao', '') or '')
+    analise = analisar_fn(
+        g, c,
+        cache_indices=cache_indices,
+        data_limite_treino=dt_treino,
+        usar_cache_rapido_historico=True,
+    )
+
+    v_3d = montar_fn(analise['jogos'], max_duplos=3, max_triplos=0)
+    v_6d = montar_fn(analise['jogos'], max_duplos=6, max_triplos=0)
+    v_4t = montar_fn(analise['jogos'], max_duplos=0, max_triplos=4)
+    v_5d3t = montar_fn(analise['jogos'], max_duplos=5, max_triplos=3)
+
+    mapa_jl = {int(j['seq']): j for j in c['jogos']}
+    jogos_rod = []
+    zebras_ativas_rod = 0
+    descartadas_20_rod = 0
+    t_jogos = t_exatos = t_recons = 0
+
+    for ja in analise['jogos']:
+        sq = int(ja['seq'])
+        jl = mapa_jl.get(sq, {})
+        col_real = str(jl.get('coluna', '-'))
+        placar_str = str(jl.get('placar_str', '') or '-')
+        if (not placar_str or placar_str == '-') and ja.get('jogo_row') is not None:
+            placar_str = str(ja['jogo_row'].get('Placar', '-') or '-')
+
+        u5c = ja.get('ult5_casa_m') or {}
+        u5f = ja.get('ult5_fora_v') or {}
+        regime = _classificar_regime_decisao(ja)
+        if regime == 'zebra_ativa':
+            zebras_ativas_rod += 1
+        elif regime == 'desc_20':
+            descartadas_20_rod += 1
+
+        cod_v6 = v_6d['detalhes'][sq]['codigo']
+        cod_v4t = v_4t['detalhes'][sq]['codigo']
+        cod_v53 = v_5d3t['detalhes'][sq]['codigo']
+        cod_v3d = v_3d['detalhes'][sq]['codigo']
+
+        jogos_rod.append({
+            's': sq,
+            'm': ja['mandante'],
+            'v': ja['visitante'],
+            'cp': ja.get('campeonato', ''),
+            'pl': placar_str,
+            'r': col_real,
+            'pm': round(float(ja['pm']), 3),
+            'pe': round(float(ja['pe']), 3),
+            'pv': round(float(ja['pv']), 3),
+            'sc': ja['codigo_seco'],
+            'dp': ja['codigo_duplo'],
+            'v3': cod_v3d,
+            'v6': cod_v6,
+            'v4': cod_v4t,
+            'v53': cod_v53,
+            'uc': ja.get('ult5_casa_m_seq', '-'),
+            'uf': ja.get('ult5_fora_v_seq', '-'),
+            'apc': round(float(u5c.get('aproveitamento', 0.5) or 0.0), 3) if u5c.get('jogos') else 0.50,
+            'apf': round(float(u5f.get('aproveitamento', 0.38) or 0.0), 3) if u5f.get('jogos') else 0.38,
+            'dt': round(float(ja.get('diff_pts_tabela', 0.0)), 1),
+            'di': round(float(ja.get('diff_pts_ia', 0.0)), 1),
+            'pim': round(float(ja.get('pts_ia_m', 105.0)), 1),
+            'piv': round(float(ja.get('pts_ia_v', 105.0)), 1),
+            'rcm': round(float(ja.get('risco_copa_m', 0.0)), 2),
+            'rcv': round(float(ja.get('risco_copa_v', 0.0)), 2),
+            'iz': round(float(ja.get('indice_zebra', 0.0)), 2),
+            'za': 1 if ja.get('zebra_alta') else 0,
+            'zb': ja.get('zebra', ''),
+            'rg': regime,
+            'or': ja.get('origem', 'fallback'),
+            'h2h': int(ja.get('h2h_total', 0)),
+            'st': ja.get('etapas_probs'),
+            'cm': ja.get('cats_pts_m'),
+            'cv': ja.get('cats_pts_v'),
+            'tf': [f"{x['codigo']} ({x['peso']}x)" for x in (ja.get('top_features') or [])[:3]],
+        })
+
+        t_jogos += 1
+        if ja.get('origem') == 'exata':
+            t_exatos += 1
+        elif ja.get('origem') == 'acervo':
+            t_recons += 1
+
+    ac_seco = sum(1 for x in jogos_rod if x['r'] == x['sc'])
+    ac_3d = sum(1 for x in jogos_rod if x['r'] in x['v3'])
+    ac_6d = sum(1 for x in jogos_rod if x['r'] in x['v6'])
+    ac_4t = sum(1 for x in jogos_rod if x['r'] in x['v4'])
+    ac_5d3t = sum(1 for x in jogos_rod if x['r'] in x['v53'])
+
+    rod_dict = {
+        'concurso': int(c['numero']),
+        'data': dt_ap,
+        'seco': ac_seco,
+        'd3': ac_3d,
+        'd6': ac_6d,
+        't4': ac_4t,
+        'd5t3': ac_5d3t,
+        'p13_6d': round(float(v_6d.get('prob_13_ou_14', 0.0)) * 100.0, 1),
+        'p13_53': round(float(v_5d3t.get('prob_13_ou_14', 0.0)) * 100.0, 1),
+        'zebras': zebras_ativas_rod,
+        'desc20': descartadas_20_rod,
+        'exatos': int(analise['tot_exatos']),
+        'cobertos': int(analise['tot_cobertos']),
+        'total': len(jogos_rod),
+        'jogos': jogos_rod,
+    }
+    return rod_dict, t_jogos, t_exatos, t_recons
+
+
+def simular(qtd: int = 600, anular_selecoes: bool = True) -> dict:
+    import glob
+    import multiprocessing as mp
+    from ia_loteca import (
+        analisar_concurso_loteca_ia,
+        garantir_indices_acervo,
+        localizar_jogo_no_df_ano,
+        montar_volante_ia,
+        _obter_indice_df_ano,
+    )
+    from utils import extrair_gols_validos
+
+    concursos_brutos = baixar_concursos(qtd)
+    mapa_c = {int(c['numero']): c for c in concursos_brutos if c and c.get('jogos')}
+
+    # Inclui também qualquer concurso mais recente já salvo no cache local com gabarito completo (ex.: 1289)
+    for fp_cache in glob.glob(os.path.join(RaspadorLoteca.PASTA_CACHE, 'concurso_*.json')):
+        try:
+            with open(fp_cache, 'r', encoding='utf-8') as f_c:
+                dc = json.load(f_c)
+            nc = int(dc.get('numero', 0))
+            if nc > max(mapa_c.keys(), default=0) and dc.get('jogos'):
+                if sum(1 for j in dc['jogos'] if str(j.get('coluna', '')) in ('1', 'X', '2')) == len(dc['jogos']):
+                    mapa_c[nc] = dc
+        except Exception:
+            pass
+
     t0 = time.time()
     g = GerenciadorDados()
     g.carregar_h2h_global()
     g.carregar_base_copas_global()
-    idx_data, norm_para_time, todos_times = indexar_acervo(g)
-    cache_times = {}
-    print(f"Acervo carregado em {time.time() - t0:.1f}s ({len(todos_times)} clubes). Simulando {len(concursos)} rodadas...", flush=True)
+    # Carrega DataFrames completos de 2025 e 2026 para paridade 100% literal com o Raio-X nas temporadas recentes
+    for ano_rec in (2025, 2026):
+        try:
+            g.carregar_ano_completo(ano_rec)
+        except Exception:
+            pass
+
+    nums_ord = sorted(mapa_c.keys())[-qtd:]
+    janela_concursos = [mapa_c[n] for n in nums_ord]
+
+    anulados_selecao = []
+    anulados_incompletos = []
+    concursos_validos = []
+    for c in janela_concursos:
+        jogos_c = c.get('jogos', [])
+        if anular_selecoes:
+            sels = detectar_jogos_selecao(c)
+            if sels:
+                anulados_selecao.append({
+                    'concurso': int(c['numero']),
+                    'data': str(c.get('data_apuracao', '') or ''),
+                    'jogos_selecao': sels,
+                })
+                continue
+        cols_validas = sum(1 for j in jogos_c if str(j.get('coluna', '')) in ('1', 'X', '2'))
+        if cols_validas < 14:
+            anulados_incompletos.append({
+                'concurso': int(c['numero']),
+                'data': str(c.get('data_apuracao', '') or ''),
+                'motivo': f'Apenas {cols_validas}/14 jogos com resultado oficial (jogos cancelados/sorteio)',
+            })
+            continue
+        concursos_validos.append(c)
+
+    cache_indices = garantir_indices_acervo(g)
+    for ano_rec in (2025, 2026):
+        if ano_rec in g.cache_anos:
+            _obter_indice_df_ano(g, ano_rec, cache_indices)
+
+    # Pré-aquece os cortes trimestrais do modelo global uma única vez antes do fork paralelo
+    itens_trabalho = []
+    trimestres_unicos = set()
+    for c in concursos_validos:
+        dt_ap = str(c.get('data_apuracao', '') or '')
+        dts_j = [d for d in (_parse_data_jogo(j, dt_ap) for j in c['jogos']) if d is not None]
+        if dts_j:
+            dt_min = min(dts_j)
+            # Para o último concurso (ex.: 1289), usa dt_min exato p/ paridade 100%; para os demais, 1º dia do trimestre (estritamente <= dt_min)
+            if int(c['numero']) == nums_ord[-1]:
+                dt_treino = dt_min
+            else:
+                mes_q = ((dt_min.month - 1) // 3) * 3 + 1
+                dt_treino = datetime(dt_min.year, mes_q, 1)
+            trimestres_unicos.add(dt_treino)
+        else:
+            dt_treino = None
+        itens_trabalho.append((c, dt_treino))
+
+    for dt_q in sorted(trimestres_unicos):
+        g.obter_modelo_global_features(data_limite_treino=dt_q)
+
+    print(
+        f"Acervo + {len(trimestres_unicos)} modelos trimestrais prontos em {time.time() - t0:.1f}s | "
+        f"Janela: {nums_ord[0]}..{nums_ord[-1]} ({len(janela_concursos)} concursos) | "
+        f"Anulados p/ seleção: {len(anulados_selecao)} | Incompletos/sorteio: {len(anulados_incompletos)} | "
+        f"Válidos p/ simular: {len(concursos_validos)}",
+        flush=True,
+    )
+
+    _SIM_STATE['g'] = g
+    _SIM_STATE['cache_indices'] = cache_indices
+    _SIM_STATE['analisar_fn'] = analisar_concurso_loteca_ia
+    _SIM_STATE['montar_fn'] = montar_volante_ia
 
     rodadas = []
     tot_jogos = tot_exatos = tot_reconstruidos = 0
     t_sim = time.time()
 
-    for idx_c, c in enumerate(sorted(concursos, key=lambda x: x['numero']), 1):
-        dt_ap = c.get('data_apuracao', '')
-        jogos_rod = []
-        for jl in c['jogos']:
-            col_real = jl.get('coluna')
-            if col_real not in ('1', 'X', '2'):
-                continue
-
-            j, inv = localizar_jogo(idx_data, jl, dt_ap)
-            origem = 'sem_base'
-            if j is not None:
-                pred = prever_partida_exata(g, j)
-                if inv:
-                    pred['pm'], pred['pv'] = pred['pv'], pred['pm']
-                    pred['pm_base'], pred['pv_base'] = pred['pv_base'], pred['pm_base']
-                origem = 'exata'
-                tot_exatos += 1
-            else:
-                dt_j = _parse_data_jogo(jl, dt_ap)
-                m_can = resolver_time_acervo(jl['mandante'], jl.get('uf_mandante', ''), norm_para_time, todos_times, cache_times)
-                v_can = resolver_time_acervo(jl['visitante'], jl.get('uf_visitante', ''), norm_para_time, todos_times, cache_times)
-                pred = None
-                if dt_j is not None and m_can and v_can and m_can != v_can:
-                    pred = prever_por_times_acervo(g, m_can, v_can, dt_j)
-                if pred is not None:
-                    origem = 'reconstruida'
-                    tot_reconstruidos += 1
-                else:
-                    pred = {
-                        'pm': 0.45, 'pe': 0.28, 'pv': 0.27,
-                        'pm_base': 0.45, 'pe_base': 0.28, 'pv_base': 0.27,
-                        'risco': 0.0, 'h2h': 0,
-                    }
-
-            rec = recomendar_palpite_loteca_ia(
-                pred['pm'], pred['pe'], pred['pv'], jl['mandante'], jl['visitante'], pred['risco']
-            )
-            rec_base = recomendar_palpite_loteca_ia(
-                pred['pm_base'], pred['pe_base'], pred['pv_base'], jl['mandante'], jl['visitante'], pred['risco']
-            )
-            jogos_rod.append({
-                'seq': jl['seq'], 'm': jl['mandante'], 'v': jl['visitante'], 'placar': jl['placar_str'],
-                'real': col_real,
-                'pm': round(pred['pm'], 3), 'pe': round(pred['pe'], 3), 'pv': round(pred['pv'], 3),
-                'seco': rec['codigo_seco'], 'seco_base': rec_base['codigo_seco'],
-                'duplo': rec['codigo_duplo'], 'prob_lider': rec['prob_lider'],
-                'quer_duplo': rec['quer_duplo'], 'alerta_triplo': rec['alerta_triplo'],
-                'origem': origem, 'coberto': origem != 'sem_base',
-                'h2h': pred['h2h'],
-            })
-            tot_jogos += 1
-
-        if not jogos_rod:
-            continue
-
-        ac_seco = sum(1 for x in jogos_rod if x['real'] == x['seco'])
-        ac_base = sum(1 for x in jogos_rod if x['real'] == x['seco_base'])
-
-        ordem = sorted(jogos_rod, key=lambda x: x['prob_lider'])
-        dup1 = {ordem[0]['seq']}
-        dups_pedidos = [x['seq'] for x in ordem if x['quer_duplo']]
-        dup3 = set(dups_pedidos[:3]) or dup1
-        dup5 = set(dups_pedidos[:5]) or dup1
-        dup_ilim = set(dups_pedidos) or dup1
-        triplos_ia = {x['seq'] for x in jogos_rod if x['alerta_triplo']}
-        duplos_full = {x['seq'] for x in jogos_rod if x['quer_duplo'] and not x['alerta_triplo']}
-        secos_full = len(jogos_rod) - len(triplos_ia) - len(duplos_full)
-
-        def _acertos(dups, triplos=None):
-            triplos = triplos or set()
-            return sum(
-                1 for x in jogos_rod
-                if (
-                    True if x['seq'] in triplos
-                    else (x['real'] in x['duplo'] if x['seq'] in dups else x['real'] == x['seco'])
+    n_workers = min(max(1, (os.cpu_count() or 4)), 10)
+    if sys.platform.startswith('linux') and n_workers > 1:
+        ctx = mp.get_context('fork')
+        with ctx.Pool(processes=n_workers) as pool:
+            for idx_c, (rod_dict, tj, te, tr) in enumerate(pool.imap(_worker_simular_concurso, itens_trabalho, chunksize=6), 1):
+                rodadas.append(rod_dict)
+                tot_jogos += tj
+                tot_exatos += te
+                tot_reconstruidos += tr
+                if idx_c % 50 == 0 or idx_c == len(itens_trabalho):
+                    print(
+                        f"  simulado ({n_workers} cores): {idx_c}/{len(itens_trabalho)} concursos válidos ({time.time() - t_sim:.1f}s) "
+                        f"| último #{rod_dict['concurso']}: Seco={rod_dict['seco']}/14, 6D={rod_dict['d6']}/14, 5D+3T={rod_dict['d5t3']}/14",
+                        flush=True,
+                    )
+    else:
+        for idx_c, item in enumerate(itens_trabalho, 1):
+            rod_dict, tj, te, tr = _worker_simular_concurso(item)
+            rodadas.append(rod_dict)
+            tot_jogos += tj
+            tot_exatos += te
+            tot_reconstruidos += tr
+            if idx_c % 50 == 0 or idx_c == len(itens_trabalho):
+                print(
+                    f"  simulado: {idx_c}/{len(itens_trabalho)} concursos válidos ({time.time() - t_sim:.1f}s) "
+                    f"| último #{rod_dict['concurso']}: Seco={rod_dict['seco']}/14, 6D={rod_dict['d6']}/14, 5D+3T={rod_dict['d5t3']}/14",
+                    flush=True,
                 )
-            )
-
-        rodadas.append({
-            'concurso': c['numero'], 'data': dt_ap,
-            'seco': ac_seco, 'seco_base': ac_base,
-            'minimo': _acertos(dup1), 'ia3': _acertos(dup3), 'ia5': _acertos(dup5),
-            'ia_ilim': _acertos(dup_ilim),
-            'ia_full': _acertos(duplos_full, triplos_ia),
-            'n_duplos_ia': len(dup3),
-            'n_duplos_ilim': len(dup_ilim),
-            'n_secos_full': secos_full,
-            'n_duplos_full': len(duplos_full),
-            'n_triplos_full': len(triplos_ia),
-            'cobertos': sum(1 for x in jogos_rod if x['coberto']),
-            'exatos': sum(1 for x in jogos_rod if x['origem'] == 'exata'),
-            'total': len(jogos_rod),
-            'jogos': jogos_rod,
-        })
-
-        if idx_c % 100 == 0 or idx_c == len(concursos):
-            print(f"  simulado: {idx_c}/{len(concursos)} rodadas ({time.time() - t_sim:.1f}s)", flush=True)
 
     return {
+        'qtd_verificados': len(janela_concursos),
+        'concurso_inicio_janela': nums_ord[0] if nums_ord else 0,
+        'concurso_fim_janela': nums_ord[-1] if nums_ord else 0,
+        'anulados_selecao': anulados_selecao,
+        'anulados_incompletos': anulados_incompletos,
         'rodadas': rodadas,
         'tot_jogos': tot_jogos,
         'tot_exatos': tot_exatos,
@@ -583,61 +806,113 @@ def simular(qtd: int = 500) -> dict:
     }
 
 
-# ── 5. Dashboard HTML ─────────────────────────────────────────────────────────
-def gerar_html(res: dict, caminho: str):
+# ── 5. Dashboard HTML Interativo com Gráficos de Decisão da IA ────────────────
+def gerar_html(res: dict, caminho: str) -> dict:
     rod = res['rodadas']
     n = len(rod)
 
     def _media(k):
-        return sum(r[k] for r in rod) / max(1, n)
+        return round(sum(r[k] for r in rod) / max(1, n), 2)
 
     def _dist(k):
         d = [0] * 15
         for r in rod:
-            d[min(14, r[k])] += 1
+            d[min(14, max(0, int(r[k])))] += 1
         return d
 
     def _faixa(k, alvo):
         return sum(1 for r in rod if r[k] >= alvo)
 
-    jogos_all = [j for r in rod for j in r['jogos']]
-    j_exatos = [j for j in jogos_all if j['origem'] == 'exata']
-    j_recons = [j for j in jogos_all if j['origem'] == 'reconstruida']
-    j_cob = [j for j in jogos_all if j['coberto']]
-    j_sem = [j for j in jogos_all if not j['coberto']]
+    def _exato(k, alvo):
+        return sum(1 for r in rod if r[k] == alvo)
 
-    def _tx(lst, k='seco'):
-        return round(100.0 * sum(1 for j in lst if j['real'] == j[k]) / max(1, len(lst)), 1)
+    jogos_all = [j for r in rod for j in r['jogos']]
+    tot_j = max(1, len(jogos_all))
+
+    # Estatísticas por Regime de Decisão da IA
+    nomes_regimes = {
+        'desc_20': '🛡️ Zebra Descartada (> 20 pts)',
+        'desc_mando': '🏠/✈️ Fortaleza / Colapso no Mando',
+        'zebra_ativa': '🚨 Zebra de Copa na Semana (≤ 20 pts)',
+        'ambos_emp': '⚖️ Ambos c/ Copa (Empate Topo)',
+        'ambos_mando': '⚡ Ambos c/ Copa (Decidido p/ Mando)',
+        'livre': '📅 Calendário Livre (42f + Casa/Fora)',
+    }
+    ordem_reg = ['desc_20', 'desc_mando', 'zebra_ativa', 'ambos_emp', 'ambos_mando', 'livre']
+    reg_stats = []
+    for rk in ordem_reg:
+        sub = [j for j in jogos_all if j['rg'] == rk]
+        qtd_r = len(sub)
+        tx_s = round(100.0 * sum(1 for j in sub if j['r'] == j['sc']) / max(1, qtd_r), 1) if qtd_r else 0.0
+        tx_6 = round(100.0 * sum(1 for j in sub if j['r'] in j['v6']) / max(1, qtd_r), 1) if qtd_r else 0.0
+        tx_53 = round(100.0 * sum(1 for j in sub if j['r'] in j['v53']) / max(1, qtd_r), 1) if qtd_r else 0.0
+        reg_stats.append({
+            'key': rk,
+            'nome': nomes_regimes[rk],
+            'qtd': qtd_r,
+            'tx_seco': tx_s,
+            'tx_6d': tx_6,
+            'tx_53': tx_53,
+        })
+
+    # Curva de calibração probabilística da opção escolhida no seco
+    faixas_cal = [
+        ('< 35%', 0.0, 0.35),
+        ('35%–42%', 0.35, 0.42),
+        ('42%–50%', 0.42, 0.50),
+        ('50%–60%', 0.50, 0.60),
+        ('60%–70%', 0.60, 0.70),
+        ('≥ 70%', 0.70, 1.01),
+    ]
+    calib_labels, calib_prev, calib_real, calib_qtd = [], [], [], []
+    for rot_b, lo_b, hi_b in faixas_cal:
+        mapa_idx = {'1': 'pm', 'X': 'pe', '2': 'pv'}
+        sub_b = [j for j in jogos_all if lo_b <= j[mapa_idx.get(j['sc'], 'pm')] < hi_b]
+        if sub_b:
+            p_med = round(100.0 * sum(j[mapa_idx.get(j['sc'], 'pm')] for j in sub_b) / len(sub_b), 1)
+            r_med = round(100.0 * sum(1 for j in sub_b if j['r'] == j['sc']) / len(sub_b), 1)
+        else:
+            p_med = round(50.0 * (lo_b + min(1.0, hi_b)), 1)
+            r_med = 0.0
+        calib_labels.append(f"{rot_b} ({len(sub_b)}j)")
+        calib_prev.append(p_med)
+        calib_real.append(r_med)
+        calib_qtd.append(len(sub_b))
 
     # Agregação por ano
     por_ano = {}
     for r in rod:
         ano = r['data'][-4:] if len(r['data']) >= 4 and r['data'][-4:].isdigit() else 'N/D'
-        a = por_ano.setdefault(ano, {'n': 0, 'seco': 0, 'minimo': 0, 'ia3': 0, 'ia5': 0, 'ia_ilim': 0, 'ia_full': 0, 'cob': 0, 'tot': 0})
+        a = por_ano.setdefault(ano, {'n': 0, 'seco': 0, 'd6': 0, 't4': 0, 'd5t3': 0, 'p13_6d': 0, 'p13_53': 0})
         a['n'] += 1
         a['seco'] += r['seco']
-        a['minimo'] += r['minimo']
-        a['ia3'] += r['ia3']
-        a['ia5'] += r['ia5']
-        a['ia_ilim'] += r['ia_ilim']
-        a['ia_full'] += r['ia_full']
-        a['cob'] += r['cobertos']
-        a['tot'] += r['total']
+        a['d6'] += r['d6']
+        a['t4'] += r['t4']
+        a['d5t3'] += r['d5t3']
+        if r['d6'] >= 13:
+            a['p13_6d'] += 1
+        if r['d5t3'] >= 13:
+            a['p13_53'] += 1
 
     anos_ord = sorted(por_ano.keys())
     serie_anos = {
         'anos': anos_ord,
         'qtd': [por_ano[a]['n'] for a in anos_ord],
         'seco': [round(por_ano[a]['seco'] / por_ano[a]['n'], 2) for a in anos_ord],
-        'ia3': [round(por_ano[a]['ia3'] / por_ano[a]['n'], 2) for a in anos_ord],
-        'ia5': [round(por_ano[a]['ia5'] / por_ano[a]['n'], 2) for a in anos_ord],
-        'ia_ilim': [round(por_ano[a]['ia_ilim'] / por_ano[a]['n'], 2) for a in anos_ord],
-        'ia_full': [round(por_ano[a]['ia_full'] / por_ano[a]['n'], 2) for a in anos_ord],
-        'cobertura': [round(100.0 * por_ano[a]['cob'] / max(1, por_ano[a]['tot']), 1) for a in anos_ord],
+        'd6': [round(por_ano[a]['d6'] / por_ano[a]['n'], 2) for a in anos_ord],
+        't4': [round(por_ano[a]['t4'] / por_ano[a]['n'], 2) for a in anos_ord],
+        'd5t3': [round(por_ano[a]['d5t3'] / por_ano[a]['n'], 2) for a in anos_ord],
+        'prem_6d': [por_ano[a]['p13_6d'] for a in anos_ord],
+        'prem_53': [por_ano[a]['p13_53'] for a in anos_ord],
     }
 
     resumo = {
-        'n': n,
+        'qtd_verificados': res['qtd_verificados'],
+        'concurso_inicio_janela': res['concurso_inicio_janela'],
+        'concurso_fim_janela': res['concurso_fim_janela'],
+        'anulados_selecao': len(res['anulados_selecao']),
+        'anulados_incompletos': len(res['anulados_incompletos']),
+        'n_analisados': n,
         'concurso_inicio': rod[0]['concurso'] if n else 0,
         'concurso_fim': rod[-1]['concurso'] if n else 0,
         'jogos': res['tot_jogos'],
@@ -645,414 +920,851 @@ def gerar_html(res: dict, caminho: str):
         'reconstruidos': res['tot_reconstruidos'],
         'cobertos': res['tot_cobertos'],
         'pct_cobertura': round(100.0 * res['tot_cobertos'] / max(1, res['tot_jogos']), 1),
-        'media_seco_base': round(_media('seco_base'), 2),
-        'media_seco': round(_media('seco'), 2),
-        'media_min': round(_media('minimo'), 2),
-        'media_ia3': round(_media('ia3'), 2),
-        'media_ia5': round(_media('ia5'), 2),
-        'media_ia_ilim': round(_media('ia_ilim'), 2),
-        'media_duplos_ilim': round(_media('n_duplos_ilim'), 2),
-        'min_duplos_ilim': min((r['n_duplos_ilim'] for r in rod), default=0),
-        'max_duplos_ilim': max((r['n_duplos_ilim'] for r in rod), default=0),
-        'media_ia_full': round(_media('ia_full'), 2),
-        'media_secos_full': round(_media('n_secos_full'), 2),
-        'media_duplos_full': round(_media('n_duplos_full'), 2),
-        'media_triplos_full': round(_media('n_triplos_full'), 2),
+        'tx_acerto_seco_jogo': round(100.0 * sum(1 for j in jogos_all if j['r'] == j['sc']) / tot_j, 1),
+        'tx_acerto_6d_jogo': round(100.0 * sum(1 for j in jogos_all if j['r'] in j['v6']) / tot_j, 1),
+        'media_seco': _media('seco'),
+        'media_3d': _media('d3'),
+        'media_6d': _media('d6'),
+        'media_4t': _media('t4'),
+        'media_5d3t': _media('d5t3'),
         'max_seco': max((r['seco'] for r in rod), default=0),
-        'min_seco': min((r['seco'] for r in rod), default=0),
-        'max_ia3': max((r['ia3'] for r in rod), default=0),
-        'max_ia5': max((r['ia5'] for r in rod), default=0),
-        'max_ia_ilim': max((r['ia_ilim'] for r in rod), default=0),
-        'max_ia_full': max((r['ia_full'] for r in rod), default=0),
-        'r14_seco': _faixa('seco', 14), 'r14_min': _faixa('minimo', 14), 'r14_ia3': _faixa('ia3', 14), 'r14_ia5': _faixa('ia5', 14), 'r14_ia_ilim': _faixa('ia_ilim', 14), 'r14_ia_full': _faixa('ia_full', 14),
-        'r13_seco': _faixa('seco', 13), 'r13_min': _faixa('minimo', 13), 'r13_ia3': _faixa('ia3', 13), 'r13_ia5': _faixa('ia5', 13), 'r13_ia_ilim': _faixa('ia_ilim', 13), 'r13_ia_full': _faixa('ia_full', 13),
-        'r12_seco': _faixa('seco', 12), 'r12_ia3': _faixa('ia3', 12), 'r12_ia5': _faixa('ia5', 12), 'r12_ia_ilim': _faixa('ia_ilim', 12), 'r12_ia_full': _faixa('ia_full', 12),
-        'r10_seco': _faixa('seco', 10), 'r10_ia3': _faixa('ia3', 10), 'r10_ia5': _faixa('ia5', 10), 'r10_ia_ilim': _faixa('ia_ilim', 10), 'r10_ia_full': _faixa('ia_full', 10),
-        'tx_geral': _tx(jogos_all),
-        'tx_base_geral': _tx(jogos_all, 'seco_base'),
-        'tx_exata': _tx(j_exatos),
-        'tx_recons': _tx(j_recons),
-        'tx_cob': _tx(j_cob),
-        'tx_sem': _tx(j_sem),
+        'max_6d': max((r['d6'] for r in rod), default=0),
+        'max_4t': max((r['t4'] for r in rod), default=0),
+        'max_5d3t': max((r['d5t3'] for r in rod), default=0),
+        'p14_seco': _exato('seco', 14),
+        'p13_ou_14_seco': _faixa('seco', 13),
+        'p14_3d': _exato('d3', 14),
+        'p13_ou_14_3d': _faixa('d3', 13),
+        'p14_6d': _exato('d6', 14),
+        'p13_ou_14_6d': _faixa('d6', 13),
+        'pct_13_6d': round(100.0 * _faixa('d6', 13) / max(1, n), 2),
+        'p14_4t': _exato('t4', 14),
+        'p13_ou_14_4t': _faixa('t4', 13),
+        'pct_13_4t': round(100.0 * _faixa('t4', 13) / max(1, n), 2),
+        'p14_5d3t': _exato('d5t3', 14),
+        'p13_ou_14_5d3t': _faixa('d5t3', 13),
+        'pct_13_5d3t': round(100.0 * _faixa('d5t3', 13) / max(1, n), 2),
+        'p12_6d': _faixa('d6', 12),
+        'p12_5d3t': _faixa('d5t3', 12),
+        'regimes': reg_stats,
     }
 
-    dados = {
+    dados_js = {
+        'resumo': resumo,
+        'anulados_selecao': res['anulados_selecao'],
+        'anulados_incompletos': res['anulados_incompletos'],
         'labels': [str(r['concurso']) for r in rod],
         'datas': [r['data'] for r in rod],
         'seco': [r['seco'] for r in rod],
-        'seco_base': [r['seco_base'] for r in rod],
-        'minimo': [r['minimo'] for r in rod],
-        'ia3': [r['ia3'] for r in rod],
-        'ia5': [r['ia5'] for r in rod],
-        'ia_ilim': [r['ia_ilim'] for r in rod],
-        'ia_full': [r['ia_full'] for r in rod],
-        'n_duplos_ilim': [r['n_duplos_ilim'] for r in rod],
-        'comp_full': [f"{r['n_secos_full']}S/{r['n_duplos_full']}D/{r['n_triplos_full']}T" for r in rod],
-        'cobertos': [r['cobertos'] for r in rod],
+        'd3': [r['d3'] for r in rod],
+        'd6': [r['d6'] for r in rod],
+        't4': [r['t4'] for r in rod],
+        'd5t3': [r['d5t3'] for r in rod],
         'dist_seco': _dist('seco'),
-        'dist_seco_base': _dist('seco_base'),
-        'dist_min': _dist('minimo'),
-        'dist_ia3': _dist('ia3'),
-        'dist_ia5': _dist('ia5'),
-        'dist_ia_ilim': _dist('ia_ilim'),
-        'dist_ia_full': _dist('ia_full'),
+        'dist_6d': _dist('d6'),
+        'dist_4t': _dist('t4'),
+        'dist_5d3t': _dist('d5t3'),
+        'regimes': reg_stats,
+        'calib': {
+            'labels': calib_labels,
+            'prev': calib_prev,
+            'real': calib_real,
+            'qtd': calib_qtd,
+        },
         'anos': serie_anos,
-        'rodadas': [
-            {
-                'c': r['concurso'], 'd': r['data'],
-                's': r['seco'], 'sb': r['seco_base'], 'm': r['minimo'], 'i': r['ia3'], 'i5': r['ia5'],
-                'il': r['ia_ilim'], 'nd': r['n_duplos_ilim'],
-                'fl': r['ia_full'], 'cf': f"{r['n_secos_full']}S/{r['n_duplos_full']}D/{r['n_triplos_full']}T",
-                'cob': r['cobertos'], 'ex': r['exatos'], 'tot': r['total'],
-                'jogos': r['jogos'],
-            }
-            for r in reversed(rod)
-        ],
+        'rodadas': list(reversed(rod)),  # Mais recente primeiro no explorador (ex.: 1289 no topo)
     }
 
-    html = f"""<!DOCTYPE html>
-<html lang="pt-BR"><head><meta charset="utf-8">
+    html_template = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Projeto Chronos — IA nas últimas {n} rodadas da Loteca</title>
+<title>Projeto Chronos — Backtest IA Loteca (Últimos __QTD_VER__ Concursos • Sem Seleções)</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
- :root{{--bg:#080c14;--card:#111827;--bd:#223049;--txt:#f8fafc;--mut:#94a3b8;--cyan:#38bdf8;--green:#10b981;--purple:#a855f7;--amber:#f59e0b;--rose:#fb7185}}
- *{{box-sizing:border-box}}
- body{{background:var(--bg);color:var(--txt);font-family:Inter,Segoe UI,Arial,sans-serif;margin:0;padding:24px}}
- .wrap{{max-width:1440px;margin:0 auto}}
- h1{{margin:0 0 6px;font-size:26px}}
- .sub{{color:var(--cyan);margin-bottom:20px;font-size:14px}}
- .kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:18px}}
- .k{{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:13px 14px}}
- .k span{{color:var(--mut);font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase}}
- .k b{{display:block;font-size:24px;margin-top:5px}}
- .k small{{color:var(--mut);font-size:11px;display:block;margin-top:3px}}
- .card{{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:16px;margin-bottom:16px}}
- .card-head{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}}
- .card-head h2,.card-head h3{{margin:0;font-size:16px}}
- .btns{{display:flex;flex-wrap:wrap;gap:6px}}
- button.btn{{background:#182235;color:#cbd5e1;border:1px solid var(--bd);border-radius:6px;padding:6px 11px;font-size:12px;cursor:pointer;font-weight:600}}
- button.btn.active,button.btn:hover{{background:#1d4ed8;border-color:#3b82f6;color:#fff}}
- .grid2{{display:grid;grid-template-columns:1.5fr 1fr;gap:16px}}
- @media(max-width:960px){{.grid2{{grid-template-columns:1fr}}}}
- .controls{{display:flex;flex-wrap:wrap;gap:8px;align-items:center}}
- input.search{{background:#0d1424;border:1px solid var(--bd);color:var(--txt);padding:7px 11px;border-radius:6px;font-size:13px;min-width:230px}}
- table{{width:100%;border-collapse:collapse;font-size:13px}}
- th,td{{padding:7px 8px;border-bottom:1px solid #1e293b;text-align:center}}
- th{{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.4px;position:sticky;top:0;background:var(--card)}}
- tr.r:hover{{background:#162035;cursor:pointer}}
- .det td{{text-align:left;background:#0b1220;padding:10px 14px}}
- .jgrid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:6px 16px}}
- .jitem{{font-size:12px;padding:4px 0;border-bottom:1px dashed #1e293b}}
- .ok{{color:#34d399;font-weight:700}} .no{{color:var(--rose);font-weight:700}} .hi{{color:var(--amber);font-weight:700}} .muted{{color:var(--mut)}}
- .tag{{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;margin-left:4px}}
- .tag-ex{{background:#064e3b;color:#6ee7b7}} .tag-rc{{background:#312e81;color:#c7d2fe}} .tag-sb{{background:#334155;color:#cbd5e1}}
- .tab-scroll{{max-height:560px;overflow-y:auto}}
- .note{{color:var(--mut);font-size:12px;line-height:1.6}}
-</style></head><body><div class="wrap">
-<h1>⚡ Projeto Chronos — Simulação da IA nas últimas {n} rodadas da Loteca</h1>
-<div class="sub">Concursos {resumo['concurso_inicio']} a {resumo['concurso_fim']} • {n} rodadas • {resumo['jogos']} jogos oficiais • gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}</div>
+ :root{
+  --bg:#070b12;--card:#0f172a;--card2:#131e33;--bd:#1e293b;--bd2:#334155;
+  --txt:#f8fafc;--mut:#94a3b8;--cyan:#38bdf8;--green:#10b981;--emerald:#34d399;
+  --purple:#a855f7;--amber:#f59e0b;--yellow:#facc15;--rose:#fb7185;--indigo:#6366f1;
+ }
+ *{box-sizing:border-box}
+ body{background:var(--bg);color:var(--txt);font-family:Inter,Segoe UI,system-ui,sans-serif;margin:0;padding:20px 24px}
+ .wrap{max-width:1540px;margin:0 auto}
+ .topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--bd)}
+ h1{margin:0 0 6px;font-size:25px;letter-spacing:-.3px}
+ .sub{color:var(--cyan);font-size:13.5px;line-height:1.5}
+ .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:11px;margin-bottom:18px}
+ .k{background:linear-gradient(180deg,var(--card),#0b1120);border:1px solid var(--bd);border-radius:11px;padding:13px 15px}
+ .k span{color:var(--mut);font-size:11px;font-weight:700;letter-spacing:.45px;text-transform:uppercase}
+ .k b{display:block;font-size:23px;margin-top:5px}
+ .k small{color:var(--mut);font-size:11.5px;display:block;margin-top:4px;line-height:1.35}
+ .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:16px}
+ .card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+ .card-head h2,.card-head h3{margin:0;font-size:15.5px;display:flex;align-items:center;gap:8px}
+ .btns{display:flex;flex-wrap:wrap;gap:6px}
+ button.btn{background:#172236;color:#cbd5e1;border:1px solid var(--bd2);border-radius:7px;padding:6px 12px;font-size:12px;cursor:pointer;font-weight:600;transition:.15s}
+ button.btn:hover{background:#1e3a8a;border-color:#3b82f6;color:#fff}
+ button.btn.active{background:#2563eb;border-color:#60a5fa;color:#fff}
+ button.btn-warn{background:#2c121e;color:#fda4af;border-color:#881337}
+ button.btn-warn:hover,button.btn-warn.active{background:#9f1239;color:#fff}
+ .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+ .grid-exp{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
+ .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+ @media(max-width:1180px){.grid2,.grid-exp,.grid3{grid-template-columns:1fr}}
+ select.sel,input.search{background:#09101d;border:1px solid var(--bd2);color:var(--txt);padding:8px 12px;border-radius:7px;font-size:13px}
+ select.sel{min-width:340px;font-weight:600;cursor:pointer}
+ input.search{min-width:240px}
+ table{width:100%;border-collapse:collapse;font-size:12.5px}
+ th,td{padding:7px 8px;border-bottom:1px solid #182336;text-align:center}
+ th{color:var(--mut);font-size:10.5px;text-transform:uppercase;letter-spacing:.4px;position:sticky;top:0;background:#0c1322;z-index:2}
+ tr.jrow{cursor:pointer;transition:.12s}
+ tr.jrow:hover{background:#17253d}
+ tr.jrow.sel-row{background:#1e293b;outline:1.5px solid var(--cyan)}
+ .ok{color:var(--emerald);font-weight:700}
+ .no{color:var(--rose);font-weight:700}
+ .hi{color:var(--yellow);font-weight:800}
+ .muted{color:var(--mut)}
+ .pill{display:inline-block;padding:2px 7px;border-radius:5px;font-size:10.5px;font-weight:700;white-space:nowrap}
+ .p-z{background:#450a0a;color:#fca5a5;border:1px solid #991b1b}
+ .p-d20{background:#064e3b;color:#6ee7b7;border:1px solid #047857}
+ .p-dm{background:#1e3a8a;color:#93c5fd;border:1px solid #2563eb}
+ .p-ae{background:#422006;color:#fde68a;border:1px solid #b45309}
+ .p-lv{background:#1e293b;color:#cbd5e1}
+ .banner-conc{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;background:#0a1120;border:1px solid var(--bd2);border-radius:10px;padding:11px 15px;margin-bottom:14px}
+ .score-badges{display:flex;flex-wrap:wrap;gap:8px}
+ .sbadge{padding:5px 11px;border-radius:7px;font-size:12.5px;font-weight:700;background:#152033;border:1px solid var(--bd2)}
+ .sbadge.prem{background:#064e3b;border-color:#10b981;color:#6ee7b7}
+ .sbadge.ouro{background:#422006;border-color:#f59e0b;color:#fde68a}
+ .explain-box{background:#0a1222;border:1px solid #253855;border-left:4px solid var(--cyan);border-radius:9px;padding:13px 15px;margin-top:12px;font-size:13px;line-height:1.6}
+ .explain-box b{color:#fff}
+ .drawer{display:none;max-height:360px;overflow-y:auto;margin-bottom:16px}
+ .tab-scroll{max-height:520px;overflow-y:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
 
-<div class="kpis">
- <div class="k"><span>Média • 14 Secos (IA 42f)</span><b style="color:var(--cyan)">{resumo['media_seco']} / 14</b><small>IA Base (sem calib. H2H): {resumo['media_seco_base']} • Taxa: {resumo['tx_geral']}%</small></div>
- <div class="k"><span>Média • IA (≤3 / ≤5 Duplos)</span><b style="color:var(--green)">{resumo['media_ia3']} / {resumo['media_ia5']}</b><small>Mín. 1D: {resumo['media_min']} • ≤3D (R$12) • ≤5D (R$48)</small></div>
- <div class="k"><span>Média • Duplos Ilimitados</span><b style="color:#ec4899">{resumo['media_ia_ilim']} / 14</b><small>Média {resumo['media_duplos_ilim']} duplos/rod. ({resumo['min_duplos_ilim']}–{resumo['max_duplos_ilim']})</small></div>
- <div class="k"><span>Média • IA Livre (S+D+T)</span><b style="color:#facc15">{resumo['media_ia_full']} / 14</b><small>Média {resumo['media_secos_full']}S / {resumo['media_duplos_full']}D / {resumo['media_triplos_full']}T por rodada</small></div>
- <div class="k"><span>Rodadas c/ 14 Pontos</span><b style="color:var(--amber)">{resumo['r14_seco']} / {resumo['r14_ia3']} / {resumo['r14_ia_ilim']} / {resumo['r14_ia_full']}</b><small>Seco / ≤3D / Ilim. / Livre (S+D+T)</small></div>
- <div class="k"><span>Rodadas c/ 13+ Pontos</span><b style="color:var(--amber)">{resumo['r13_seco']} / {resumo['r13_ia3']} / {resumo['r13_ia_ilim']} / {resumo['r13_ia_full']}</b><small>Seco / ≤3D / Ilim. / Livre (S+D+T)</small></div>
- <div class="k"><span>Rodadas c/ 12+ Pontos</span><b>{resumo['r12_seco']} / {resumo['r12_ia3']} / {resumo['r12_ia_ilim']} / {resumo['r12_ia_full']}</b><small>Seco / ≤3D / Ilim. / Livre (S+D+T)</small></div>
- <div class="k"><span>Rodadas c/ 10+ Pontos</span><b>{resumo['r10_seco']} / {resumo['r10_ia3']} / {resumo['r10_ia_ilim']} / {resumo['r10_ia_full']}</b><small>Seco / ≤3D / Ilim. / Livre (de {n})</small></div>
- <div class="k"><span>Cobertura do Acervo</span><b>{resumo['pct_cobertura']}%</b><small>{resumo['exatos']} exatos + {resumo['reconstruidos']} times / {resumo['jogos']}</small></div>
- <div class="k"><span>% Acerto Seco por Origem</span><b>{resumo['tx_exata']}% / {resumo['tx_recons']}%</b><small>Exato / Reconstruído • Sem base: {resumo['tx_sem']}%</small></div>
-</div>
-
-<div class="card">
- <div class="card-head">
-  <h2>📈 Acertos da IA por rodada da Loteca (concurso a concurso)</h2>
-  <div class="btns" id="rangeBtns">
-   <button class="btn active" data-range="all">Todas ({n})</button>
-   <button class="btn" data-range="200">Últimas 200</button>
-   <button class="btn" data-range="100">Últimas 100</button>
-   <button class="btn" data-range="50">Últimas 50</button>
+ <div class="topbar">
+  <div>
+   <h1>⚡ Projeto Chronos — Backtest Oficial nos Últimos __QTD_VER__ Concursos da Loteca</h1>
+   <div class="sub" id="hdrSub">Carregando resultados consolidados...</div>
+  </div>
+  <div class="btns">
+   <button class="btn btn-warn" id="btnToggleAnulados">🚫 Ver Concursos Anulados p/ Seleção (<span id="cntAnulados">0</span>)</button>
+   <a href="#secExplorador" style="text-decoration:none"><button class="btn active">🔎 Ir p/ Explorador de Concursos & Gráficos de Decisão</button></a>
   </div>
  </div>
- <canvas id="cLinha" height="95"></canvas>
-</div>
 
-<div class="grid2">
- <div class="card">
-  <div class="card-head"><h3>📊 Distribuição de acertos (quantas rodadas fizeram X pontos)</h3></div>
-  <canvas id="cDist" height="145"></canvas>
- </div>
- <div class="card">
+ <!-- Gaveta expansível dos concursos anulados por jogos de seleção -->
+ <div class="card drawer" id="drawerAnulados">
   <div class="card-head">
-   <h3>🎯 Faixas de acerto</h3>
-   <div class="btns" id="pizzaBtns">
-    <button class="btn active" data-mode="ia_full">IA Livre (S+D+T)</button>
-    <button class="btn" data-mode="ia_ilim">Duplos Ilim.</button>
-    <button class="btn" data-mode="ia5">IA (≤5D)</button>
-    <button class="btn" data-mode="ia3">IA (≤3D)</button>
-    <button class="btn" data-mode="seco">IA 42f Seco</button>
-    <button class="btn" data-mode="seco_base">IA Base Seco</button>
-   </div>
+   <h3>🚫 Concursos Anulados Automaticamente por Jogos de Seleção Nacional</h3>
+   <span class="muted" style="font-size:12px">Regra aplicada: qualquer concurso contendo Seleção Nacional (Copa do Mundo, Eliminatórias, Euro, Copa América, Nations League, Amistosos FIFA) é anulado integralmente.</span>
   </div>
-  <canvas id="cPizza" height="145"></canvas>
- </div>
-</div>
-
-<div class="card">
- <div class="card-head"><h3>📅 Evolução anual — Média de acertos e cobertura do acervo por ano</h3></div>
- <canvas id="cAno" height="72"></canvas>
-</div>
-
-<div class="card">
- <div class="card-head">
-  <h3>🗂️ Rodada a rodada (clique em uma linha para abrir os 14 palpites)</h3>
-  <div class="controls">
-   <input class="search" id="busca" placeholder="Filtrar por concurso, ano ou clube...">
-   <div class="btns" id="filtrosTab">
-    <button class="btn active" data-min="0">Todas</button>
-    <button class="btn" data-min="10">Seco ≥10</button>
-    <button class="btn" data-min="12">IA ≤3D ≥12</button>
-    <button class="btn" data-min="13">S+D+T ≥13</button>
-    <button class="btn" data-min="14">S+D+T = 14</button>
-   </div>
-  </div>
- </div>
- <div class="tab-scroll">
-  <table id="tab">
-   <thead><tr>
-    <th>Concurso</th><th>Apuração</th><th>Seco Base</th><th>Seco 42f</th>
-    <th>1D</th><th>≤3D</th><th>≤5D</th><th>Duplos Ilim.</th><th>IA Livre (S+D+T)</th><th>Base</th>
-   </tr></thead>
+  <table id="tabAnulados">
+   <thead><tr><th>Concurso</th><th>Data Apuração</th><th>Motivo / Jogos de Seleção Detectados</th></tr></thead>
    <tbody></tbody>
   </table>
  </div>
-</div>
 
-<p class="note"><strong>Metodologia (zero data leakage):</strong> Para cada um dos 14 confrontos de cada concurso, o simulador localiza a partida no acervo histórico do Projeto Chronos (data ±3 dias + canonicalização de nomes e UF). Quando encontrada (<em>Exato</em>), usa o estado estritamente pré-jogo (força Elo da época, posição estimada, médias de gols, saldo recente, risco de time reserva e H2H ponderado até a véspera) e executa a calibração das 42 features no confronto (<code>calibrar_ia_confronto_h2h</code>). Quando a partida exata não está nos CSVs (ex.: estadual/copa não importada), mas ambos os clubes têm histórico prévio no acervo (<em>Reconstruída</em>), o estado pré-jogo é montado exclusivamente com jogos anteriores à data. Jogos sem histórico disponível usam o prior estatístico da Loteca (45% / 28% / 27%).</p>
+ <!-- KPIs Globais -->
+ <div class="kpis" id="kpiGrid"></div>
+
+ <!-- Gráfico 1: Linha do Tempo -->
+ <div class="card">
+  <div class="card-head">
+   <h2>📈 Evolução Concurso a Concurso (Clique em qualquer barra/ponto para inspecionar o concurso abaixo!)</h2>
+   <div class="btns" id="rangeBtns">
+    <button class="btn active" data-range="all">Todos Analisados</button>
+    <button class="btn" data-range="200">Últimos 200</button>
+    <button class="btn" data-range="100">Últimos 100</button>
+    <button class="btn" data-range="50">Últimos 50</button>
+   </div>
+  </div>
+  <canvas id="cLinha" height="86"></canvas>
+ </div>
+
+ <!-- Gráficos 2 e 3: Distribuição de Acertos e Regimes de Decisão -->
+ <div class="grid2">
+  <div class="card">
+   <div class="card-head"><h3>📊 Distribuição de Acertos por Concurso (0 a 14 pontos)</h3></div>
+   <canvas id="cDist" height="140"></canvas>
+  </div>
+  <div class="card">
+   <div class="card-head"><h3>🧠 Eficácia Real por Regra de Decisão da IA (Todos os Jogos)</h3></div>
+   <canvas id="cRegimes" height="140"></canvas>
+  </div>
+ </div>
+
+ <!-- Gráfico 4: Calibração & Evolução Anual -->
+ <div class="grid2">
+  <div class="card">
+   <div class="card-head"><h3>🎯 Curva de Calibração (Probabilidade Prevista vs Taxa Real de Acerto Seco)</h3></div>
+   <canvas id="cCalib" height="125"></canvas>
+  </div>
+  <div class="card">
+   <div class="card-head"><h3>📅 Desempenho Médio e Concursos Premiados (13+) por Ano</h3></div>
+   <canvas id="cAno" height="125"></canvas>
+  </div>
+ </div>
+
+ <!-- EXPLORADOR INTERATIVO DE CADA CONCURSO + GRÁFICOS DE DECISÃO DA IA -->
+ <div class="card" id="secExplorador" style="border-color:#2563eb;box-shadow:0 0 0 1px rgba(37,99,235,.25)">
+  <div class="card-head">
+   <h2>🔎 Explorador Individual de Concursos & Gráficos de Decisão da IA</h2>
+   <div class="btns" id="filtroConcBtns">
+    <button class="btn active" data-f="all">Todos</button>
+    <button class="btn" data-f="14">🏆 Com 14 Pontos</button>
+    <button class="btn" data-f="13_6d">🥈 ≥13 em 6 Duplos</button>
+    <button class="btn" data-f="13_53">🥈 ≥13 em 5D+3T</button>
+    <button class="btn" data-f="seco10">🔥 Seco ≥10</button>
+    <button class="btn" data-f="zebra">🚨 Com Zebra Ativa</button>
+   </div>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-bottom:14px">
+   <button class="btn" id="btnPrevConc">◀ Mais Recente</button>
+   <select class="sel" id="selConcurso"></select>
+   <button class="btn" id="btnNextConc">Mais Antigo ▶</button>
+   <input class="search" id="inpBuscaConc" placeholder="🔍 Buscar concurso (ex: 1289), data ou clube (ex: Flamengo, Chelsea)...">
+   <span class="muted" id="lblContadorFiltro" style="font-size:12px"></span>
+  </div>
+
+  <div class="banner-conc" id="bannerConc"></div>
+
+  <div class="grid-exp">
+   <!-- Coluna Esquerda: Tabela dos 14 Jogos do Concurso Selecionado -->
+   <div>
+    <div style="font-size:12.5px;color:var(--cyan);font-weight:700;margin-bottom:7px">
+     📋 14 JOGOS DO CONCURSO — Clique em qualquer jogo abaixo para abrir os 3 Gráficos de Decisão da IA à direita:
+    </div>
+    <div style="overflow-x:auto;border:1px solid var(--bd);border-radius:9px">
+     <table id="tabJogosConc">
+      <thead>
+       <tr>
+        <th>J</th>
+        <th style="text-align:left">Confronto & Placar</th>
+        <th>🏠Casa5 x ✈️Fora5</th>
+        <th>ΔTab / ΔIA</th>
+        <th>Regra / Zebra</th>
+        <th>1 / X / 2</th>
+        <th>Seco</th>
+        <th>6D</th>
+        <th>4T</th>
+        <th>5D+3T</th>
+       </tr>
+      </thead>
+      <tbody></tbody>
+     </table>
+    </div>
+   </div>
+
+   <!-- Coluna Direita: Mapa de Probabilidades dos 14 Jogos do Concurso -->
+   <div style="background:var(--card2);border:1px solid var(--bd);border-radius:10px;padding:13px">
+    <div style="font-size:13px;font-weight:700;margin-bottom:8px;color:#e2e8f0">
+     📊 Mapa de Decisão do Concurso (Probabilidades Finais 1 / X / 2 nos 14 Jogos — Clique numa barra p/ focar o jogo)
+    </div>
+    <canvas id="cConc14" height="265"></canvas>
+   </div>
+  </div>
+
+  <!-- Painel Inferior: Os 3 Gráficos de Decisão da IA para o Jogo Selecionado (1..14) -->
+  <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--bd)">
+   <div class="card-head" style="margin-bottom:8px">
+    <h3 id="titJogoDecisao" style="color:var(--yellow);font-size:16.5px">🧠 Raio-X Gráfico da Decisão da IA — Jogo Selecionado</h3>
+    <span class="muted" id="subJogoDecisao" style="font-size:12.5px"></span>
+   </div>
+
+   <div class="explain-box" id="boxExplicacaoIA"></div>
+
+   <div class="grid3" style="margin-top:14px">
+    <div style="background:var(--card2);border:1px solid var(--bd);border-radius:10px;padding:13px">
+     <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;color:var(--cyan)">
+      1️⃣ Funil das 4 Etapas de Decisão (Como a % mudou até a escolha)
+     </div>
+     <canvas id="cEtapas" height="195"></canvas>
+    </div>
+
+    <div style="background:var(--card2);border:1px solid var(--bd);border-radius:10px;padding:13px">
+     <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;color:var(--emerald)">
+      2️⃣ Placar das 7 Categorias das 42 Features (Casa vs Fora & Corte 20 pts)
+     </div>
+     <canvas id="cCats" height="195"></canvas>
+    </div>
+
+    <div style="background:var(--card2);border:1px solid var(--bd);border-radius:10px;padding:13px">
+     <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;color:var(--amber)">
+      3️⃣ Sensores Decisivos: Mando (Casa 5J vs Fora 5J), Copa 7d & Zebra
+     </div>
+     <canvas id="cSensores" height="195"></canvas>
+    </div>
+   </div>
+  </div>
+ </div>
+
+ <!-- Tabela Resumo de Todos os Concursos Analisados -->
+ <div class="card">
+  <div class="card-head">
+   <h3>🗂️ Tabela Geral dos Concursos Analisados (Clique em qualquer linha para abrir os gráficos de decisão do concurso)</h3>
+  </div>
+  <div class="tab-scroll">
+   <table id="tabTodosConcursos">
+    <thead>
+     <tr>
+      <th>Concurso</th><th>Data</th><th>14 Secos</th><th>Até 3 Duplos</th>
+      <th>Até 6 Duplos</th><th>Até 4 Triplos</th><th>5 Duplos + 3 Triplos</th>
+      <th>Zebras Ativas</th><th>Descartes >20pts</th><th>Cobertura Acervo</th>
+     </tr>
+    </thead>
+    <tbody></tbody>
+   </table>
+  </div>
+ </div>
+
 </div>
 
 <script>
-const D = {json.dumps(dados, ensure_ascii=False)};
-const mediaMovel = (a, k) => a.map((_, i) => {{
- const s = a.slice(Math.max(0, i - k + 1), i + 1);
- return +(s.reduce((x, y) => x + y, 0) / s.length).toFixed(2);
-}});
+const D = __DADOS_JSON__;
+const R = D.resumo;
 
 Chart.defaults.color = '#94a3b8';
 Chart.defaults.borderColor = '#1e293b';
 
+// 1. Header & Gaveta de Seleções Anuladas
+document.getElementById('hdrSub').innerHTML =
+ `Janela verificada: <b>Concursos ${R.concurso_inicio_janela} a ${R.concurso_fim_janela}</b> (${R.qtd_verificados} concursos) &bull; ` +
+ `<span style="color:#fda4af"><b>${R.anulados_selecao}</b> anulados por jogos de Seleção</span>` +
+ (R.anulados_incompletos > 0 ? ` + <b>${R.anulados_incompletos}</b> incompletos/sorteio` : '') +
+ ` &bull; <span style="color:#34d399"><b>${R.n_analisados} concursos de clubes analisados</b> (${R.jogos} jogos oficiais • zero data leakage)</span>`;
+
+document.getElementById('cntAnulados').textContent = R.anulados_selecao;
+const tbAnul = document.querySelector('#tabAnulados tbody');
+D.anulados_selecao.slice().reverse().forEach(a => {
+ const tr = document.createElement('tr');
+ tr.innerHTML = `<td><b>#${a.concurso}</b></td><td>${a.data}</td><td style="text-align:left;color:#fda4af">${a.jogos_selecao.join(' &bull; ')}</td>`;
+ tbAnul.appendChild(tr);
+});
+document.getElementById('btnToggleAnulados').onclick = function() {
+ const dr = document.getElementById('drawerAnulados');
+ const open = dr.style.display === 'block';
+ dr.style.display = open ? 'none' : 'block';
+ this.classList.toggle('active', !open);
+};
+
+// 2. KPIs Globais
+const kpis = [
+ {
+  t: 'Concursos (Sem Seleções)',
+  v: `${R.n_analisados} <span style="font-size:15px;color:#94a3b8">/ ${R.qtd_verificados}</span>`,
+  c: 'var(--cyan)',
+  s: `${R.anulados_selecao} anulados p/ seleção • Cobertura acervo: ${R.pct_cobertura}% (${R.cobertos}/${R.jogos} jogos)`
+ },
+ {
+  t: '14 Secos (R$ 3,00)',
+  v: `${R.media_seco} / 14`,
+  c: '#38bdf8',
+  s: `Taxa por jogo: ${R.tx_acerto_seco_jogo}% • Máx: ${R.max_seco}/14 • 13+ pts: ${R.p13_ou_14_seco}x (14 pts: ${R.p14_seco}x)`
+ },
+ {
+  t: 'Até 6 Duplos (R$ 96,00)',
+  v: `${R.media_6d} / 14`,
+  c: '#34d399',
+  s: `Premiados 13/14 pts: <b>${R.p13_ou_14_6d} concursos (${R.pct_13_6d}%)</b> • 14 pts: ${R.p14_6d}x • ≥12 pts: ${R.p12_6d}x`
+ },
+ {
+  t: 'Até 4 Triplos (R$ 121,50)',
+  v: `${R.media_4t} / 14`,
+  c: '#c084fc',
+  s: `Premiados 13/14 pts: <b>${R.p13_ou_14_4t} concursos (${R.pct_13_4t}%)</b> • 14 pts: ${R.p14_4t}x • Máx: ${R.max_4t}/14`
+ },
+ {
+  t: '5 Duplos + 3 Triplos (Teto Caixa)',
+  v: `${R.media_5d3t} / 14`,
+  c: '#facc15',
+  s: `Premiados 13/14 pts: <b>${R.p13_ou_14_5d3t} concursos (${R.pct_13_5d3t}%)</b> • 14 pts: ${R.p14_5d3t}x • ≥12 pts: ${R.p12_5d3t}x`
+ },
+ {
+  t: 'Até 3 Duplos Econ. (R$ 12,00)',
+  v: `${R.media_3d} / 14`,
+  c: '#f59e0b',
+  s: `Premiados 13/14 pts: ${R.p13_ou_14_3d} concursos • 14 pts: ${R.p14_3d}x`
+ }
+];
+document.getElementById('kpiGrid').innerHTML = kpis.map(k =>
+ `<div class="k"><span>${k.t}</span><b style="color:${k.c}">${k.v}</b><small>${k.s}</small></div>`
+).join('');
+
+// 3. Gráficos Globais
+const mediaMovel = (a, k) => a.map((_, i) => {
+ const s = a.slice(Math.max(0, i - k + 1), i + 1);
+ return +(s.reduce((x, y) => x + y, 0) / s.length).toFixed(2);
+});
+
 let chartLinha = null;
-function renderLinha(rangeVal) {{
+function renderLinha(rangeVal) {
  const n = D.labels.length;
  const start = rangeVal === 'all' ? 0 : Math.max(0, n - Number(rangeVal));
  const labels = D.labels.slice(start);
  const datas = D.datas.slice(start);
  const seco = D.seco.slice(start);
- const secoBase = D.seco_base.slice(start);
- const ia3 = D.ia3.slice(start);
- const ia5 = D.ia5.slice(start);
- const iaIlim = D.ia_ilim.slice(start);
- const iaFull = D.ia_full.slice(start);
- const compFull = D.comp_full.slice(start);
- const mmSeco = mediaMovel(seco, 20);
- const mmBase = mediaMovel(secoBase, 20);
- const mmIa3 = mediaMovel(ia3, 20);
- const mmIa5 = mediaMovel(ia5, 20);
- const mmIlim = mediaMovel(iaIlim, 20);
- const mmFull = mediaMovel(iaFull, 20);
+ const d6 = D.d6.slice(start);
+ const t4 = D.t4.slice(start);
+ const d5t3 = D.d5t3.slice(start);
 
  if (chartLinha) chartLinha.destroy();
- chartLinha = new Chart(document.getElementById('cLinha'), {{
+ chartLinha = new Chart(document.getElementById('cLinha'), {
   type: 'bar',
-  data: {{
+  data: {
    labels,
    datasets: [
-    {{ type:'line', label:'Média móvel 20 (IA Livre S+D+T)', data:mmFull, borderColor:'#facc15', pointRadius:0, borderWidth:2.6, tension:.3, order:1 }},
-    {{ type:'line', label:'Média móvel 20 (Duplos Ilim.)', data:mmIlim, borderColor:'#ec4899', pointRadius:0, borderWidth:2.2, tension:.3, order:1 }},
-    {{ type:'line', label:'Média móvel 20 (IA ≤5D)', data:mmIa5, borderColor:'#f59e0b', pointRadius:0, borderWidth:1.8, tension:.3, order:1 }},
-    {{ type:'line', label:'Média móvel 20 (IA ≤3D)', data:mmIa3, borderColor:'#10b981', pointRadius:0, borderWidth:2.0, tension:.3, order:1 }},
-    {{ type:'line', label:'Média móvel 20 (IA Base Seco)', data:mmBase, borderColor:'#c084fc', pointRadius:0, borderWidth:1.8, borderDash:[5,4], tension:.3, order:1 }},
-    {{ type:'line', label:'Média móvel 20 (IA 42f Seco)', data:mmSeco, borderColor:'#38bdf8', pointRadius:0, borderWidth:2.0, tension:.3, order:1 }},
-    {{ label:'Acertos IA Livre (S+D+T)', data:iaFull, backgroundColor:'rgba(250,204,21,.22)', borderRadius:2, order:2 }},
-    {{ label:'Acertos Duplos Ilimitados', data:iaIlim, backgroundColor:'rgba(236,72,153,.20)', borderRadius:2, order:3 }},
-    {{ label:'Acertos IA (≤3 duplos)', data:ia3, backgroundColor:'rgba(16,185,129,.28)', borderRadius:2, order:4 }},
-    {{ label:'Acertos IA 42f (14 Secos)', data:seco, backgroundColor:'rgba(56,189,248,.60)', borderRadius:2, order:5 }},
+    { type:'line', label:'Linha 13 Pontos (Prêmio)', data:labels.map(() => 13), borderColor:'rgba(251,191,36,.55)', borderDash:[6,4], pointRadius:0, borderWidth:1.5, order:0 },
+    { type:'line', label:'Média Móvel 20 (5D+3T)', data:mediaMovel(d5t3, 20), borderColor:'#facc15', pointRadius:0, borderWidth:2.3, tension:.3, order:1 },
+    { type:'line', label:'Média Móvel 20 (Até 6 Duplos)', data:mediaMovel(d6, 20), borderColor:'#34d399', pointRadius:0, borderWidth:2.2, tension:.3, order:1 },
+    { type:'line', label:'Média Móvel 20 (14 Secos)', data:mediaMovel(seco, 20), borderColor:'#38bdf8', pointRadius:0, borderWidth:2.0, tension:.3, order:1 },
+    { label:'5 Duplos + 3 Triplos', data:d5t3, backgroundColor:'rgba(250,204,21,.22)', borderRadius:2, order:2 },
+    { label:'Até 6 Duplos', data:d6, backgroundColor:'rgba(16,185,129,.35)', borderRadius:2, order:3 },
+    { label:'14 Secos', data:seco, backgroundColor:'rgba(56,189,248,.65)', borderRadius:2, order:4 }
    ]
-  }},
-  options: {{
+  },
+  options: {
    responsive: true,
-   interaction: {{ mode:'index', intersect:false }},
-   plugins: {{
-    tooltip: {{
-     callbacks: {{
-      title: (it) => 'Concurso ' + it[0].label + ' (' + datas[it[0].dataIndex] + ') • IA Livre: ' + compFull[it[0].dataIndex]
-     }}
-    }}
-   }},
-   scales: {{
-    y: {{ min:0, max:14, ticks:{{ stepSize:1 }}, title:{{ display:true, text:'Acertos (de 14)' }} }},
-    x: {{ ticks:{{ maxTicksLimit:28 }}, title:{{ display:true, text:'Concurso Loteca' }} }}
-   }}
-  }}
- }});
-}}
+   interaction: { mode:'index', intersect:false },
+   onClick: (_, els) => {
+    if (els && els.length > 0) {
+     const numConc = Number(labels[els[0].index]);
+     selecionarConcursoPorNumero(numConc, true);
+    }
+   },
+   plugins: {
+    tooltip: {
+     callbacks: {
+      title: (it) => `Concurso #${it[0].label} (${datas[it[0].dataIndex]}) — Clique p/ abrir detalhes`
+     }
+    }
+   },
+   scales: {
+    y: { min:0, max:14, ticks:{ stepSize:1 }, title:{ display:true, text:'Acertos (0 a 14)' } },
+    x: { ticks:{ maxTicksLimit:26 } }
+   }
+  }
+ });
+}
 renderLinha('all');
-
-document.querySelectorAll('#rangeBtns .btn').forEach(b => {{
- b.onclick = () => {{
+document.querySelectorAll('#rangeBtns .btn').forEach(b => {
+ b.onclick = () => {
   document.querySelectorAll('#rangeBtns .btn').forEach(x => x.classList.remove('active'));
   b.classList.add('active');
   renderLinha(b.dataset.range);
- }};
-}});
+ };
+});
 
-new Chart(document.getElementById('cDist'), {{
+new Chart(document.getElementById('cDist'), {
  type: 'bar',
- data: {{
-  labels: [...Array(15).keys()].map(String),
+ data: {
+  labels: [...Array(15).keys()].map(x => x + ' pts'),
   datasets: [
-   {{ label:'IA 42f Seco', data:D.dist_seco, backgroundColor:'#38bdf8', borderRadius:3 }},
-   {{ label:'IA Base Seco', data:D.dist_seco_base, backgroundColor:'#c084fc', borderRadius:3 }},
-   {{ label:'IA (≤3D)', data:D.dist_ia3, backgroundColor:'#10b981', borderRadius:3 }},
-   {{ label:'IA (≤5D)', data:D.dist_ia5, backgroundColor:'#f59e0b', borderRadius:3 }},
-   {{ label:'Duplos Ilim.', data:D.dist_ia_ilim, backgroundColor:'#ec4899', borderRadius:3 }},
-   {{ label:'IA Livre (S+D+T)', data:D.dist_ia_full, backgroundColor:'#facc15', borderRadius:3 }},
+   { label:'14 Secos', data:D.dist_seco, backgroundColor:'#38bdf8', borderRadius:3 },
+   { label:'Até 6 Duplos', data:D.dist_6d, backgroundColor:'#10b981', borderRadius:3 },
+   { label:'Até 4 Triplos', data:D.dist_4t, backgroundColor:'#a855f7', borderRadius:3 },
+   { label:'5D + 3T', data:D.dist_5d3t, backgroundColor:'#facc15', borderRadius:3 }
   ]
- }},
- options: {{
-  scales: {{
-   x: {{ title:{{ display:true, text:'Número de acertos na rodada' }} }},
-   y: {{ title:{{ display:true, text:'Quantidade de rodadas' }} }}
-  }}
- }}
-}});
+ },
+ options: {
+  scales: {
+   y: { title:{ display:true, text:'Qtd. de Concursos' } }
+  }
+ }
+});
 
-let chartPizza = null;
-const faixa = (arr, lo, hi) => arr.filter(x => x >= lo && x <= hi).length;
-function renderPizza(mode) {{
- const arr = D[mode];
- const counts = [faixa(arr,0,5), faixa(arr,6,7), faixa(arr,8,9), faixa(arr,10,11), faixa(arr,12,12), faixa(arr,13,13), faixa(arr,14,14)];
- if (chartPizza) chartPizza.destroy();
- chartPizza = new Chart(document.getElementById('cPizza'), {{
-  type: 'doughnut',
-  data: {{
-   labels: ['0–5','6–7','8–9','10–11','12','13','14'],
-   datasets: [{{ data:counts, backgroundColor:['#ef4444','#fb7185','#f59e0b','#38bdf8','#6366f1','#10b981','#fbbf24'], borderColor:'#111827', borderWidth:2 }}]
-  }},
-  options: {{
-   plugins: {{
-    legend: {{ position:'right' }},
-    tooltip: {{
-     callbacks: {{
-      label: (ctx) => {{
-       const pct = (100 * ctx.raw / Math.max(1, arr.length)).toFixed(1);
-       return ` ${{ctx.label}} acertos: ${{ctx.raw}} rodadas (${{pct}}%)`;
-      }}
-     }}
-    }}
-   }}
-  }}
- }});
-}}
-renderPizza('ia_full');
-document.querySelectorAll('#pizzaBtns .btn').forEach(b => {{
- b.onclick = () => {{
-  document.querySelectorAll('#pizzaBtns .btn').forEach(x => x.classList.remove('active'));
-  b.classList.add('active');
-  renderPizza(b.dataset.mode);
- }};
-}});
-
-new Chart(document.getElementById('cAno'), {{
+new Chart(document.getElementById('cRegimes'), {
  type: 'bar',
- data: {{
-  labels: D.anos.anos.map((a, i) => a + ' (' + D.anos.qtd[i] + ')'),
+ data: {
+  labels: D.regimes.map(r => `${r.nome.replace(/^[^ ]+ /,'')} (${r.qtd}j)`),
   datasets: [
-   {{ label:'Média 14 Secos', data:D.anos.seco, backgroundColor:'rgba(56,189,248,.75)', yAxisID:'y', borderRadius:4 }},
-   {{ label:'Média IA (≤3D)', data:D.anos.ia3, backgroundColor:'rgba(16,185,129,.75)', yAxisID:'y', borderRadius:4 }},
-   {{ label:'Média Duplos Ilim.', data:D.anos.ia_ilim, backgroundColor:'rgba(236,72,153,.75)', yAxisID:'y', borderRadius:4 }},
-   {{ label:'Média IA Livre (S+D+T)', data:D.anos.ia_full, backgroundColor:'rgba(250,204,21,.82)', yAxisID:'y', borderRadius:4 }},
-   {{ type:'line', label:'% Cobertura Acervo', data:D.anos.cobertura, borderColor:'#a855f7', backgroundColor:'#a855f7', borderWidth:2, tension:.25, yAxisID:'y1' }},
+   { label:'% Acerto no Seco', data:D.regimes.map(r => r.tx_seco), backgroundColor:'#38bdf8', borderRadius:4 },
+   { label:'% Acerto em 6 Duplos', data:D.regimes.map(r => r.tx_6d), backgroundColor:'#10b981', borderRadius:4 },
+   { label:'% Acerto em 5D+3T', data:D.regimes.map(r => r.tx_53), backgroundColor:'#facc15', borderRadius:4 }
   ]
- }},
- options: {{
-  scales: {{
-   y: {{ min:0, max:14, title:{{ display:true, text:'Média de acertos' }} }},
-   y1: {{ position:'right', min:0, max:100, grid:{{ drawOnChartArea:false }}, title:{{ display:true, text:'Cobertura acervo (%)' }} }}
-  }}
- }}
-}});
+ },
+ options: {
+  indexAxis: 'y',
+  scales: {
+   x: { min:0, max:100, title:{ display:true, text:'Taxa de Acerto Real (%)' } }
+  }
+ }
+});
 
-const tb = document.querySelector('#tab tbody');
-const cor = x => x >= 13 ? 'hi' : (x >= 10 ? 'ok' : (x <= 5 ? 'no' : ''));
-let filtroMin = 0;
+new Chart(document.getElementById('cCalib'), {
+ type: 'bar',
+ data: {
+  labels: D.calib.labels,
+  datasets: [
+   { label:'Probabilidade Média Prevista (%)', data:D.calib.prev, backgroundColor:'rgba(99,102,241,.65)', borderRadius:4 },
+   { label:'Taxa Real de Acerto no Seco (%)', data:D.calib.real, backgroundColor:'rgba(16,185,129,.78)', borderRadius:4 }
+  ]
+ },
+ options: {
+  scales: { y: { min:0, max:100, title:{ display:true, text:'Porcentagem (%)' } } }
+ }
+});
 
-function renderTabela() {{
- const q = document.getElementById('busca').value.trim().toLowerCase();
- tb.innerHTML = '';
- const filtradas = D.rodadas.filter(r => {{
-  if (filtroMin === 10 && r.s < 10) return false;
-  if (filtroMin === 12 && r.i < 12) return false;
-  if (filtroMin === 13 && r.fl < 13) return false;
-  if (filtroMin === 14 && r.fl < 14) return false;
+new Chart(document.getElementById('cAno'), {
+ type: 'bar',
+ data: {
+  labels: D.anos.anos.map((a, i) => `${a} (${D.anos.qtd[i]})`),
+  datasets: [
+   { label:'Média 14 Secos', data:D.anos.seco, backgroundColor:'#38bdf8', yAxisID:'y', borderRadius:3 },
+   { label:'Média 6 Duplos', data:D.anos.d6, backgroundColor:'#10b981', yAxisID:'y', borderRadius:3 },
+   { label:'Média 5D+3T', data:D.anos.d5t3, backgroundColor:'#facc15', yAxisID:'y', borderRadius:3 },
+   { type:'line', label:'Concursos ≥13 pts (5D+3T)', data:D.anos.prem_53, borderColor:'#fb7185', backgroundColor:'#fb7185', borderWidth:2.2, tension:.25, yAxisID:'y1' }
+  ]
+ },
+ options: {
+  scales: {
+   y: { min:0, max:14, title:{ display:true, text:'Média de Acertos' } },
+   y1: { position:'right', beginAtZero:true, grid:{ drawOnChartArea:false }, title:{ display:true, text:'Qtd. Concursos ≥13 pts' } }
+  }
+ }
+});
+
+// 4. Explorador Individual de Concursos + 4 Gráficos de Decisão da IA
+const mapaPorNumero = {};
+D.rodadas.forEach(r => { mapaPorNumero[r.concurso] = r; });
+
+let listaFiltrada = D.rodadas.slice();
+let filtroAtual = 'all';
+let concAtual = D.rodadas[0] || null;
+let chartConc14 = null, chartEtapas = null, chartCats = null, chartSensores = null;
+
+function badgeRegime(j) {
+ if (j.rg === 'desc_20') return `<span class="pill p-d20">🛡️ >20 pts (Zebra Desc.)</span>`;
+ if (j.rg === 'desc_mando') return `<span class="pill p-dm">🏠/✈️ Mando Forte (Desc.)</span>`;
+ if (j.rg === 'zebra_ativa') return `<span class="pill p-z">🚨 Zebra Copa (${Math.round(j.iz*100)}%)</span>`;
+ if (j.rg === 'ambos_emp') return `<span class="pill p-ae">⚖️ Ambos Copa → Empate</span>`;
+ if (j.rg === 'ambos_mando') return `<span class="pill p-dm">⚡ Ambos Copa → Mando</span>`;
+ return `<span class="pill p-lv">📅 Livre (42f+Mando)</span>`;
+}
+
+function aplicarFiltroConcursos() {
+ const q = document.getElementById('inpBuscaConc').value.trim().toLowerCase();
+ listaFiltrada = D.rodadas.filter(r => {
+  if (filtroAtual === '14' && r.d5t3 < 14 && r.d6 < 14 && r.t4 < 14 && r.seco < 14) return false;
+  if (filtroAtual === '13_6d' && r.d6 < 13) return false;
+  if (filtroAtual === '13_53' && r.d5t3 < 13) return false;
+  if (filtroAtual === 'seco10' && r.seco < 10) return false;
+  if (filtroAtual === 'zebra' && r.zebras <= 0) return false;
   if (!q) return true;
-  if (String(r.c).includes(q) || r.d.toLowerCase().includes(q)) return true;
+  if (String(r.concurso).includes(q) || r.data.toLowerCase().includes(q)) return true;
   return r.jogos.some(j => j.m.toLowerCase().includes(q) || j.v.toLowerCase().includes(q));
- }});
- filtradas.forEach(r => {{
+ });
+
+ const sel = document.getElementById('selConcurso');
+ sel.innerHTML = '';
+ listaFiltrada.forEach(r => {
+  const opt = document.createElement('option');
+  opt.value = r.concurso;
+  const star = (r.d6 >= 13 || r.d5t3 >= 13) ? '🏆 ' : '';
+  opt.textContent = `${star}Concurso #${r.concurso} (${r.data}) — Seco: ${r.seco}/14 | 6D: ${r.d6}/14 | 4T: ${r.t4}/14 | 5D+3T: ${r.d5t3}/14`;
+  sel.appendChild(opt);
+ });
+ document.getElementById('lblContadorFiltro').textContent = `${listaFiltrada.length} concurso(s) na lista`;
+
+ if (listaFiltrada.length > 0) {
+  const manter = concAtual && listaFiltrada.some(x => x.concurso === concAtual.concurso) ? concAtual : listaFiltrada[0];
+  sel.value = manter.concurso;
+  renderConcurso(manter);
+ }
+}
+
+function selecionarConcursoPorNumero(num, scroll) {
+ const r = mapaPorNumero[num];
+ if (!r) return;
+ concAtual = r;
+ const sel = document.getElementById('selConcurso');
+ if (![...sel.options].some(o => Number(o.value) === num)) {
+  filtroAtual = 'all';
+  document.getElementById('inpBuscaConc').value = '';
+  document.querySelectorAll('#filtroConcBtns .btn').forEach(x => x.classList.toggle('active', x.dataset.f === 'all'));
+  aplicarFiltroConcursos();
+ }
+ sel.value = num;
+ renderConcurso(r);
+ if (scroll) {
+  document.getElementById('secExplorador').scrollIntoView({ behavior:'smooth', block:'start' });
+ }
+}
+
+function renderConcurso(r) {
+ if (!r) return;
+ concAtual = r;
+ const clsB = x => x === 14 ? 'sbadge ouro' : (x >= 13 ? 'sbadge prem' : 'sbadge');
+ document.getElementById('bannerConc').innerHTML =
+  `<div><b style="font-size:17px;color:#fff">Concurso #${r.concurso}</b> <span class="muted">• Apuração: ${r.data} • Cobertura acervo: ${r.cobertos}/${r.total} (${r.exatos} exatos) • Zebras ativas: ${r.zebras} • Descartes >20pts: ${r.desc20}</span></div>` +
+  `<div class="score-badges">` +
+   `<span class="${clsB(r.seco)}">14 Secos: ${r.seco}/14</span>` +
+   `<span class="${clsB(r.d3)}">3 Duplos: ${r.d3}/14</span>` +
+   `<span class="${clsB(r.d6)}">6 Duplos: ${r.d6}/14</span>` +
+   `<span class="${clsB(r.t4)}">4 Triplos: ${r.t4}/14</span>` +
+   `<span class="${clsB(r.d5t3)}">5D + 3T: ${r.d5t3}/14</span>` +
+  `</div>`;
+
+ // Tabela dos 14 jogos
+ const tb = document.querySelector('#tabJogosConc tbody');
+ tb.innerHTML = '';
+ r.jogos.forEach((j, idx) => {
   const tr = document.createElement('tr');
-  tr.className = 'r';
-  tr.innerHTML = `<td><b>${{r.c}}</b></td><td>${{r.d}}</td><td class="muted">${{r.sb}}</td><td class="${{cor(r.s)}}">${{r.s}}</td><td class="${{cor(r.m)}}">${{r.m}}</td><td class="${{cor(r.i)}}">${{r.i}}</td><td class="${{cor(r.i5)}}">${{r.i5}}</td><td class="${{cor(r.il)}}">${{r.il}} <span class="muted">(${{r.nd}}D)</span></td><td class="${{cor(r.fl)}}">${{r.fl}} <span class="muted">(${{r.cf}})</span></td><td class="muted">${{r.ex}}/${{r.cob}}</td>`;
-  const det = document.createElement('tr');
-  det.className = 'det';
-  det.style.display = 'none';
-  tr.onclick = () => {{
-   if (det.style.display === 'none') {{
-    if (!det.dataset.loaded) {{
-     det.innerHTML = '<td colspan="10"><div class="jgrid">' + r.jogos.map(j => {{
-      const tag = j.origem === 'exata' ? '<span class="tag tag-ex">EXATO</span>' : (j.origem === 'reconstruida' ? '<span class="tag tag-rc">TIMES</span>' : '<span class="tag tag-sb">PRIOR</span>');
-      const okS = j.real === j.seco ? 'ok' : 'no';
-      const okD = j.duplo.includes(j.real) ? 'ok' : 'no';
-      const recIA = j.alerta_triplo ? `<span class="ok">[1X2] TRIPLO</span>` : (j.quer_duplo ? `<span class="${{okD}}">[${{j.duplo}}] DUPLO</span>` : `<span class="${{okS}}">[${{j.seco}}] SECO</span>`);
-      return `<div class="jitem"><b>${{String(j.seq).padStart(2,'0')}}.</b> ${{j.m}} <b>${{j.placar}}</b> ${{j.v}} • Real [<b>${{j.real}}</b>] • IA: ${{recIA}} • ${{(j.pm*100).toFixed(0)}}/${{(j.pe*100).toFixed(0)}}/${{(j.pv*100).toFixed(0)}}% ${{tag}}</div>`;
-     }}).join('') + '</div></td>';
-     det.dataset.loaded = '1';
-    }}
-    det.style.display = '';
-   }} else {{
-    det.style.display = 'none';
-   }}
-  }};
+  tr.className = 'jrow' + (idx === 0 ? ' sel-row' : '');
+  tr.dataset.idx = idx;
+  const okS = j.r === j.sc;
+  const ok6 = j.v6.includes(j.r);
+  const ok4 = j.v4.includes(j.r);
+  const ok53 = j.v53.includes(j.r);
+  const dtStr = (j.dt >= 0 ? '+' : '') + j.dt.toFixed(0);
+  const diStr = (j.di >= 0 ? '+' : '') + j.di.toFixed(1);
+  tr.innerHTML =
+   `<td><b>J${String(j.s).padStart(2,'0')}</b></td>` +
+   `<td style="text-align:left"><b>${j.m}</b> <span class="muted">x</span> <b>${j.v}</b> <span class="hi">${j.pl} [${j.r}]</span></td>` +
+   `<td style="font-family:monospace;font-size:11.5px">${j.uc} <span class="muted">(${Math.round(j.apc*100)}%)</span> x ${j.uf} <span class="muted">(${Math.round(j.apf*100)}%)</span></td>` +
+   `<td style="font-size:11.5px">${dtStr} / <b>${diStr}</b></td>` +
+   `<td>${badgeRegime(j)}</td>` +
+   `<td style="font-size:11.5px">${Math.round(j.pm*100)}/${Math.round(j.pe*100)}/${Math.round(j.pv*100)}%</td>` +
+   `<td class="${okS?'ok':'no'}">[${j.sc}]${okS?'✅':'❌'}</td>` +
+   `<td class="${ok6?'ok':'no'}">[${j.v6}]${ok6?'✅':'❌'}</td>` +
+   `<td class="${ok4?'ok':'no'}">[${j.v4}]${ok4?'✅':'❌'}</td>` +
+   `<td class="${ok53?'ok':'no'}">[${j.v53}]${ok53?'✅':'❌'}</td>`;
+  tr.onclick = () => selecionarJogoDoConcurso(idx);
   tb.appendChild(tr);
-  tb.appendChild(det);
- }});
-}}
-renderTabela();
-document.getElementById('busca').addEventListener('input', renderTabela);
-document.querySelectorAll('#filtrosTab .btn').forEach(b => {{
- b.onclick = () => {{
-  document.querySelectorAll('#filtrosTab .btn').forEach(x => x.classList.remove('active'));
+ });
+
+ // Gráfico horizontal dos 14 jogos do concurso
+ if (chartConc14) chartConc14.destroy();
+ chartConc14 = new Chart(document.getElementById('cConc14'), {
+  type: 'bar',
+  data: {
+   labels: r.jogos.map(j => `J${String(j.s).padStart(2,'0')} ${j.m.slice(0,10)} x ${j.v.slice(0,10)} [${j.v6}]${j.v6.includes(j.r)?'✅':'❌'}`),
+   datasets: [
+    { label:'Casa [1] %', data:r.jogos.map(j => +(j.pm*100).toFixed(1)), backgroundColor:'#10b981' },
+    { label:'Empate [X] %', data:r.jogos.map(j => +(j.pe*100).toFixed(1)), backgroundColor:'#f59e0b' },
+    { label:'Fora [2] %', data:r.jogos.map(j => +(j.pv*100).toFixed(1)), backgroundColor:'#fb7185' }
+   ]
+  },
+  options: {
+   indexAxis: 'y',
+   responsive: true,
+   onClick: (_, els) => {
+    if (els && els.length > 0) selecionarJogoDoConcurso(els[0].index);
+   },
+   scales: {
+    x: { stacked:true, min:0, max:100, ticks:{ callback:v => v+'%' } },
+    y: { stacked:true, ticks:{ font:{ size:11 } } }
+   },
+   plugins: {
+    legend: { position:'top' },
+    tooltip: {
+     callbacks: {
+      afterBody: (it) => {
+       const j = r.jogos[it[0].dataIndex];
+       return `Real: ${j.pl} [${j.r}] | Seco: [${j.sc}] | 6D: [${j.v6}] | Regra: ${j.zb}`;
+      }
+     }
+    }
+   }
+  }
+ });
+
+ if (r.jogos.length > 0) selecionarJogoDoConcurso(0);
+}
+
+function explicarDecisaoJogo(j) {
+ const p1 = (j.pm*100).toFixed(1), pX = (j.pe*100).toFixed(1), p2 = (j.pv*100).toFixed(1);
+ const st = j.st || [[j.pm,j.pe,j.pv],[j.pm,j.pe,j.pv],[j.pm,j.pe,j.pv],[j.pm,j.pe,j.pv]];
+ let passos = [];
+ passos.push(`<b>1. Força Base & H2H (${j.h2h} confrontos):</b> A âncora global (Elo/EWMA) iniciou em <b>${(st[0][0]*100).toFixed(1)}% / ${(st[0][1]*100).toFixed(1)}% / ${(st[0][2]*100).toFixed(1)}%</b> e, após o Perceptron das 42 features (${j.pim} x ${j.piv} pts, saldo <b>${j.di>=0?'+':''}${j.di} pts IA</b> | tabela <b>${j.dt>=0?'+':''}${j.dt} pts</b>), ficou em <b>${(st[1][0]*100).toFixed(1)}% / ${(st[1][1]*100).toFixed(1)}% / ${(st[1][2]*100).toFixed(1)}%</b>.`);
+ passos.push(`<b>2. Fator Decisivo Casa 5J vs Fora 5J:</b> ${j.m} em casa vinha de <b>${j.uc} (${Math.round(j.apc*100)}%)</b> contra ${j.v} fora com <b>${j.uf} (${Math.round(j.apf*100)}%)</b>, ajustando as probabilidades para <b>${(st[2][0]*100).toFixed(1)}% / ${(st[2][1]*100).toFixed(1)}% / ${(st[2][2]*100).toFixed(1)}%</b>.`);
+
+ if (j.rg === 'desc_20') {
+  passos.push(`<b>3. Regra de Corte > 20 Pontos (Zebra Descartada):</b> Apesar de Copa na semana (risco M:${Math.round(j.rcm*100)}% / V:${Math.round(j.rcv*100)}%), a diferença de pontuação superou 20 pontos (<b>${j.zb}</b>) — a IA <b>descartou a zebra</b> e manteve o favorito no seco <b>[${j.sc}]</b>.`);
+ } else if (j.rg === 'desc_mando') {
+  passos.push(`<b>3. Fortaleza / Colapso no Mando:</b> Mesmo com Copa na semana, o desempenho extremo nos últimos 5 jogos no mando (<b>${j.zb}</b>) impediu virada artificial para zebra, mantendo <b>[${j.sc}]</b>.`);
+ } else if (j.rg === 'zebra_ativa') {
+  passos.push(`<b>3. Zebra de Copa na Semana (≤ 20 pts):</b> Com Copa nos 7 dias (M:${Math.round(j.rcm*100)}% / V:${Math.round(j.rcv*100)}%) e diferença ≤ 20 pontos, a Zebra ativou (<b>${Math.round(j.iz*100)}%</b>). Como a IA pediu duplo <b>[${j.dp}]</b>, na aposta seca aplicou a regra anti-favorito marcando <b>[${j.sc}]</b>!`);
+ } else if (j.rg === 'ambos_emp') {
+  passos.push(`<b>3. Ambos com Copa na Semana:</b> Os dois clubes dividiram foco com Copa na semana sem disparidade > 20 pts (<b>${j.zb}</b>), tornando o <b>Empate [X] (${pX}%)</b> a escolha seca principal.`);
+ } else if (j.rg === 'ambos_mando') {
+  passos.push(`<b>3. Ambos com Copa Decidido pelo Mando:</b> Os dois clubes tinham Copa na semana, mas a superioridade nos últimos 5 jogos em casa/fora definiu <b>[${j.sc}]</b> (${j.zb}).`);
+ } else {
+  passos.push(`<b>3. Calendário Livre de Copa:</b> Sem desgaste de Copa na janela de 7 dias (Zebra = 0%), valeu puramente o equilíbrio das 42 features + últimos 5 jogos Casa/Fora → Probabilidades finais <b>${p1}% / ${pX}% / ${p2}%</b>.`);
+ }
+
+ passos.push(`<b>4. Decisão no Volante Otimizado (DP + 2-Opt):</b> Seco <b>[${j.sc}]</b> ${j.r===j.sc?'✅':'❌'} &bull; 6 Duplos: <b>[${j.v6}]</b> ${j.v6.includes(j.r)?'✅':'❌'} &bull; 4 Triplos: <b>[${j.v4}]</b> ${j.v4.includes(j.r)?'✅':'❌'} &bull; 5D+3T: <b>[${j.v53}]</b> ${j.v53.includes(j.r)?'✅':'❌'} &bull; Resultado Oficial: <b>${j.pl} [${j.r}]</b>.`);
+ return passos.join('<br>');
+}
+
+function selecionarJogoDoConcurso(idx) {
+ if (!concAtual || !concAtual.jogos[idx]) return;
+ document.querySelectorAll('#tabJogosConc tr.jrow').forEach((tr, i) => {
+  tr.classList.toggle('sel-row', i === idx);
+ });
+ const j = concAtual.jogos[idx];
+ document.getElementById('titJogoDecisao').textContent =
+  `🧠 Decisão da IA — Concurso #${concAtual.concurso} • Jogo ${String(j.s).padStart(2,'0')}: ${j.m} x ${j.v} (Placar Real: ${j.pl} [${j.r}])`;
+ document.getElementById('subJogoDecisao').textContent =
+  j.tf && j.tf.length ? `Top Features no H2H: ${j.tf.join(' • ')}` : `Competição: ${j.cp || 'Loteca'}`;
+ document.getElementById('boxExplicacaoIA').innerHTML = explicarDecisaoJogo(j);
+
+ const st = j.st || [[j.pm,j.pe,j.pv],[j.pm,j.pe,j.pv],[j.pm,j.pe,j.pv],[j.pm,j.pe,j.pv]];
+ if (chartEtapas) chartEtapas.destroy();
+ chartEtapas = new Chart(document.getElementById('cEtapas'), {
+  type: 'bar',
+  data: {
+   labels: ['1. Elo/EWMA', '2. 42f + H2H', '3. Casa5 x Fora5', '4. Copa/Zebra/20p'],
+   datasets: [
+    { label:`Casa [1] (${j.m.slice(0,10)})`, data:st.map(x => +(x[0]*100).toFixed(1)), backgroundColor:'#10b981', borderRadius:3 },
+    { label:'Empate [X]', data:st.map(x => +(x[1]*100).toFixed(1)), backgroundColor:'#f59e0b', borderRadius:3 },
+    { label:`Fora [2] (${j.v.slice(0,10)})`, data:st.map(x => +(x[2]*100).toFixed(1)), backgroundColor:'#fb7185', borderRadius:3 }
+   ]
+  },
+  options: {
+   scales: { y: { min:0, max:90, ticks:{ callback:v => v+'%' } } }
+  }
+ });
+
+ const cats = ['1.Contexto','2.Tabela','3.Gols','4.Força','5.Momentum','6.Copas/Psic.','7.Memória H2H'];
+ const cm = j.cm || [7.5,12.5,20,15,12.5,20,17.5];
+ const cv = j.cv || [7.5,12.5,20,15,12.5,20,17.5];
+ if (chartCats) chartCats.destroy();
+ chartCats = new Chart(document.getElementById('cCats'), {
+  type: 'bar',
+  data: {
+   labels: cats,
+   datasets: [
+    { label:`🏠 ${j.m.slice(0,12)} (${j.pim} pts)`, data:cm, backgroundColor:'#38bdf8', borderRadius:3 },
+    { label:`✈️ ${j.v.slice(0,12)} (${j.piv} pts)`, data:cv, backgroundColor:'#a855f7', borderRadius:3 }
+   ]
+  },
+  options: {
+   indexAxis: 'y',
+   scales: { x: { beginAtZero:true, title:{ display:true, text:`Pontos Ponderados (Δ IA = ${j.di>=0?'+':''}${j.di} pts | Corte Zebra = ±20 pts)` } } }
+  }
+ });
+
+ if (chartSensores) chartSensores.destroy();
+ chartSensores = new Chart(document.getElementById('cSensores'), {
+  type: 'bar',
+  data: {
+   labels: ['🏠 Casa 5J %', '✈️ Fora 5J %', '⚡ Copa Casa %', '⚡ Copa Fora %', '🚨 Índ. Zebra %', '|Δ Pts| vs 20p'],
+   datasets: [{
+    label: 'Intensidade do Fator (%)',
+    data: [
+     Math.round(j.apc * 100),
+     Math.round(j.apf * 100),
+     Math.round(j.rcm * 100),
+     Math.round(j.rcv * 100),
+     Math.round(j.iz * 100),
+     Math.min(100, Math.round((Math.max(Math.abs(j.dt), Math.abs(j.di)) / 20.0) * 100))
+    ],
+    backgroundColor: ['#10b981', '#6366f1', '#f59e0b', '#f97316', '#ef4444', (Math.max(Math.abs(j.dt), Math.abs(j.di)) > 20 ? '#34d399' : '#38bdf8')],
+    borderRadius: 4
+   }]
+  },
+  options: {
+   plugins: {
+    legend: { display:false },
+    tooltip: {
+     callbacks: {
+      afterLabel: (ctx) => ctx.dataIndex === 5 ? '(100% = atingiu o corte de >20 pts que descarta a zebra)' : ''
+     }
+    }
+   },
+   scales: { y: { min:0, max:100, ticks:{ callback:v => v+'%' } } }
+  }
+ });
+}
+
+// Eventos do Explorador
+document.getElementById('selConcurso').onchange = function() {
+ const r = mapaPorNumero[Number(this.value)];
+ if (r) renderConcurso(r);
+};
+document.getElementById('inpBuscaConc').addEventListener('input', aplicarFiltroConcursos);
+document.querySelectorAll('#filtroConcBtns .btn').forEach(b => {
+ b.onclick = () => {
+  document.querySelectorAll('#filtroConcBtns .btn').forEach(x => x.classList.remove('active'));
   b.classList.add('active');
-  filtroMin = Number(b.dataset.min);
-  renderTabela();
- }};
-}});
-</script></body></html>"""
+  filtroAtual = b.dataset.f;
+  aplicarFiltroConcursos();
+ };
+});
+document.getElementById('btnPrevConc').onclick = () => {
+ if (!concAtual || !listaFiltrada.length) return;
+ const i = listaFiltrada.findIndex(x => x.concurso === concAtual.concurso);
+ if (i > 0) {
+  document.getElementById('selConcurso').value = listaFiltrada[i - 1].concurso;
+  renderConcurso(listaFiltrada[i - 1]);
+ }
+};
+document.getElementById('btnNextConc').onclick = () => {
+ if (!concAtual || !listaFiltrada.length) return;
+ const i = listaFiltrada.findIndex(x => x.concurso === concAtual.concurso);
+ if (i >= 0 && i < listaFiltrada.length - 1) {
+  document.getElementById('selConcurso').value = listaFiltrada[i + 1].concurso;
+  renderConcurso(listaFiltrada[i + 1]);
+ }
+};
+
+// 5. Tabela Geral de Todos os Concursos Analisados
+const tbAll = document.querySelector('#tabTodosConcursos tbody');
+const clsC = x => x === 14 ? 'hi' : (x >= 13 ? 'ok' : (x <= 5 ? 'no' : ''));
+D.rodadas.forEach(r => {
+ const tr = document.createElement('tr');
+ tr.className = 'jrow';
+ tr.innerHTML =
+  `<td><b>#${r.concurso}</b></td><td>${r.data}</td>` +
+  `<td class="${clsC(r.seco)}">${r.seco}/14</td>` +
+  `<td class="${clsC(r.d3)}">${r.d3}/14</td>` +
+  `<td class="${clsC(r.d6)}"><b>${r.d6}/14</b></td>` +
+  `<td class="${clsC(r.t4)}">${r.t4}/14</td>` +
+  `<td class="${clsC(r.d5t3)}"><b>${r.d5t3}/14</b></td>` +
+  `<td>${r.zebras}</td><td>${r.desc20}</td>` +
+  `<td class="muted">${r.exatos}/${r.cobertos}</td>`;
+ tr.onclick = () => selecionarConcursoPorNumero(r.concurso, true);
+ tbAll.appendChild(tr);
+});
+
+aplicarFiltroConcursos();
+</script>
+</body>
+</html>"""
+
+    html_final = (
+        html_template
+        .replace('__QTD_VER__', str(resumo['qtd_verificados']))
+        .replace('__DADOS_JSON__', json.dumps(dados_js, ensure_ascii=False))
+    )
 
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     with open(caminho, 'w', encoding='utf-8') as f:
-        f.write(html)
+        f.write(html_final)
     return resumo
 
 
 if __name__ == '__main__':
-    qtd = int(sys.argv[1]) if len(sys.argv) > 1 else 500
-    res = simular(qtd)
+    qtd = int(sys.argv[1]) if len(sys.argv) > 1 else 600
+    res = simular(qtd, anular_selecoes=True)
     caminho = os.path.join(PASTA_SAIDA, f'simulacao_loteca_{qtd}_rodadas.html')
     resumo = gerar_html(res, caminho)
     with open(caminho.replace('.html', '.json'), 'w', encoding='utf-8') as f:
-        json.dump({'resumo': resumo, 'rodadas': res['rodadas']}, f, ensure_ascii=False)
+        json.dump(
+            {
+                'resumo': resumo,
+                'anulados_selecao': res['anulados_selecao'],
+                'anulados_incompletos': res['anulados_incompletos'],
+                'rodadas': res['rodadas'],
+            },
+            f,
+            ensure_ascii=False,
+        )
     print(json.dumps(resumo, indent=2, ensure_ascii=False))
-    print(f"\nDashboard: {caminho}")
+    print(f"\nDashboard HTML gerado em: {caminho}")
+
